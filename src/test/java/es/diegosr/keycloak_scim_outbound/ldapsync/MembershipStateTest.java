@@ -47,4 +47,18 @@ class MembershipStateTest {
                 MembershipState.pendingValue("target"),
                 MembershipState.pendingValue("target:1"));
     }
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "{\"c\":\"target\",\"g\":\"group\",\"s\":\"SENT\"} trailing",
+            "{\"c\":\"target\",\"g\":\"group\",\"s\":\"SENT\",\"c\":\"other\"}",
+            "{\"c\":12,\"g\":\"group\",\"s\":\"SENT\"}",
+            "{\"c\":\"target\",\"g\":\"group\",\"s\":\"UNKNOWN\"}",
+            "prefix \"c\":\"target\",\"g\":\"group\",\"s\":\"SENT\""})
+    void rejectsMalformedOrAmbiguousState(String value) {
+        assertTrue(MembershipState.parse(value).isEmpty());
+    }
+    @Test void acceptsJsonWhitespaceAndUnicodeEscapes() {
+        assertEquals(new MembershipState("target", "group\n\u0001", MembershipState.State.SENT),
+                MembershipState.parse("{ \"c\" : \"target\", \"g\" : \"group\\n\\u0001\", \"s\" : \"SENT\" }").orElseThrow());
+    }
 }

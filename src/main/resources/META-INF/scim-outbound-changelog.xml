@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.20.xsd">
+  <changeSet id="scim-outbound-state-1" author="termindiego25">
+    <createTable tableName="SCIM_OUTBOUND_TARGET">
+      <column name="ID" type="VARCHAR(36)"><constraints primaryKey="true" nullable="false" primaryKeyName="PK_SCIM_TARGET"/></column>
+      <column name="LEASE_OWNER" type="VARCHAR(36)"/>
+      <column name="LEASE_UNTIL" type="BIGINT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+      <column name="RETRY_NOT_BEFORE" type="BIGINT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+      <column name="VERSION" type="BIGINT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+    </createTable>
+    <createTable tableName="SCIM_OUTBOUND_RESOURCE">
+      <column name="ID" type="VARCHAR(64)"><constraints primaryKey="true" nullable="false" primaryKeyName="PK_SCIM_RESOURCE"/></column>
+      <column name="TARGET_ID" type="VARCHAR(36)"><constraints nullable="false"/></column>
+      <column name="REALM_ID" type="VARCHAR(36)"><constraints nullable="false"/></column>
+      <column name="ENDPOINT" type="VARCHAR(1024)"><constraints nullable="false"/></column>
+      <column name="RESOURCE_TYPE" type="VARCHAR(16)"><constraints nullable="false"/></column>
+      <column name="SOURCE_ID" type="VARCHAR(512)"><constraints nullable="false"/></column>
+      <column name="REMOTE_ID" type="VARCHAR(512)"/>
+      <column name="LAST_NAME" type="VARCHAR(1024)"/>
+      <column name="DESIRED_STATE" type="CLOB"/>
+      <column name="MANAGED_MEMBERS" type="CLOB"/>
+      <column name="DEPROVISION" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false"/></column>
+      <column name="PENDING" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false"/></column>
+      <column name="CREATE_UNCERTAIN" type="BOOLEAN" defaultValueBoolean="false"><constraints nullable="false"/></column>
+      <column name="GENERATION" type="BIGINT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+      <column name="NEXT_ATTEMPT" type="BIGINT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+      <column name="ATTEMPTS" type="INT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+      <column name="LAST_ERROR" type="VARCHAR(128)"/>
+      <column name="VERSION" type="BIGINT" defaultValueNumeric="0"><constraints nullable="false"/></column>
+    </createTable>
+    <addForeignKeyConstraint baseTableName="SCIM_OUTBOUND_TARGET" baseColumnNames="ID" referencedTableName="COMPONENT" referencedColumnNames="ID" constraintName="FK_SCIM_TARGET_COMPONENT" onDelete="CASCADE"/>
+    <addForeignKeyConstraint baseTableName="SCIM_OUTBOUND_RESOURCE" baseColumnNames="TARGET_ID" referencedTableName="SCIM_OUTBOUND_TARGET" referencedColumnNames="ID" constraintName="FK_SCIM_RESOURCE_TARGET" onDelete="CASCADE"/>
+    <createIndex tableName="SCIM_OUTBOUND_RESOURCE" indexName="SCIM_RESOURCE_PENDING">
+      <column name="TARGET_ID"/><column name="PENDING"/><column name="NEXT_ATTEMPT"/>
+    </createIndex>
+  </changeSet>
+</databaseChangeLog>

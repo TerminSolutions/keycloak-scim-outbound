@@ -12,8 +12,7 @@ import java.util.List;
  * Registers the "LDAP Sync Notifier" mapper as a selectable mapper type under
  * Realm -> User Federation -> (your LDAP provider) -> Mappers -> Create.
  *
- * IMPORTANT (see README): add this mapper AFTER the built-in "group-ldap-mapper"
- * in the mapper list so it observes final group membership for the current sync pass.
+ * Observations are deferred until the LDAP transaction commits, independent of mapper order.
  */
 public class LdapSyncNotifierMapperFactory implements LDAPStorageMapperFactory<LdapSyncNotifierMapper> {
 
@@ -32,7 +31,7 @@ public class LdapSyncNotifierMapperFactory implements LDAPStorageMapperFactory<L
     public String getHelpText() {
         return "Tracks per-user membership in keycloak-scim-outbound filter groups across LDAP syncs "
                 + "(manual and periodic), since Keycloak does not fire Event/AdminEvent for LDAP-driven "
-                + "group membership changes. Must be added AFTER the group-ldap-mapper.";
+                + "group membership changes. Reads final membership after commit; LDAP support is optional.";
     }
 
     @Override
