@@ -1,12 +1,22 @@
 package es.diegosr.keycloak_scim_outbound.util;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.keycloak.models.UserModel;
+
+import java.util.Iterator;
+import java.util.Map;
 
 /**
  * Builds SCIM v2 User payloads from Keycloak's UserModel.
  * Keep all string escaping / normalization here.
  */
 public final class ScimMapper {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
 
     private ScimMapper() {}
 
@@ -93,6 +103,28 @@ public final class ScimMapper {
               "displayName": "%s"
             }
             """.formatted(extId, name);
+    }
+
+    /**
+     * Build SCIM Group JSON for POST /Groups with extra attributes from a rendered
+     * {@link GroupCreateTemplate}. Top-level keys starting with "urn:" are added to schemas.
+     * With a null or empty {@code extra} the result matches {@link #buildCreateGroup(String, String)}.
+     */
+    public static String buildCreateGroup(String displayName, String externalId, ObjectNode extra) {
+        ObjectNode group = JSON.createObjectNode();
+        ArrayNode schemas = group.putArray("schemas");
+        schemas.add(GROUP_SCHEMA);
+        group.put("externalId", nvl(externalId));
+        group.put("displayName", nvl(displayName));
+        if (extra != null) {
+            Iterator<Map.Entry<String, JsonNode>> fields = extra.fields();
+            while (fields.hasNext()) {
+                Map.Entry<String, JsonNode> e = fields.next();
+                if (e.getKey().startsWith("urn:")) schemas.add(e.getKey());
+                group.set(e.getKey(), e.getValue());
+            }
+        }
+        return group.toPrettyString();
     }
 
     /**

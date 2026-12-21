@@ -1,6 +1,7 @@
 package es.diegosr.keycloak_scim_outbound.ui;
 
 import es.diegosr.keycloak_scim_outbound.ldapsync.ScimMembershipSync;
+import es.diegosr.keycloak_scim_outbound.util.GroupCreateTemplate;
 
 import org.keycloak.component.ComponentModel;
 import org.keycloak.component.ComponentValidationException;
@@ -56,6 +57,12 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
      */
     public static final String CFG_SYNC_GROUPS_FILTER = "syncGroupsFilter";
 
+    /**
+     * Optional JSON object merged into the body of POST /Groups (see GroupCreateTemplate).
+     * Needed by targets that require extra group attributes, e.g. Google Cloud Identity's group email.
+     */
+    public static final String CFG_GROUP_CREATE_TEMPLATE = "groupCreateTemplate";
+
     private static ProviderConfigProperty list(String help, String name, List<String> options, String def, boolean required) {
         ProviderConfigProperty p = new ProviderConfigProperty();
         p.setType(ProviderConfigProperty.LIST_TYPE);
@@ -92,7 +99,14 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
 
         prop(ProviderConfigProperty.STRING_TYPE, CFG_SYNC_GROUPS_FILTER,
             "Group names to sync, separated by commas (e.g. admins,developers). Leave empty to sync all groups. Only used when Sync Groups is enabled.",
-            false, "Sync Groups Filter")
+            false, "Sync Groups Filter"),
+
+        prop(ProviderConfigProperty.TEXT_TYPE, CFG_GROUP_CREATE_TEMPLATE,
+            "Optional JSON object added to every group created in SCIM. String values may use {name}, {id} "
+            + "and {attr:<group attribute>}. Keys starting with 'urn:' are added to 'schemas'. "
+            + "Example (Google): {\"urn:ietf:params:scim:schemas:extension:google:2.0:CloudIdentityGroup\":"
+            + "{\"email\":\"{name}@example.com\"}}. Only used when Sync Groups is enabled.",
+            false, "Group Create Template")
     );
 
     @Override
@@ -160,6 +174,15 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
                     throw new ComponentValidationException(
                             "Sync Groups Filter: group '" + n + "' does not exist in realm '" + realm.getName() + "'.");
                 }
+            }
+        }
+
+        String groupTemplate = get(model, CFG_GROUP_CREATE_TEMPLATE, null);
+        if (groupTemplate != null && !groupTemplate.isBlank()) {
+            try {
+                GroupCreateTemplate.parse(groupTemplate);
+            } catch (GroupCreateTemplate.TemplateException e) {
+                throw new ComponentValidationException("Group Create Template " + e.getMessage());
             }
         }
     }
