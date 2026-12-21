@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import es.diegosr.keycloak_scim_outbound.http.ScimClient;
 import es.diegosr.keycloak_scim_outbound.ui.ScimTargetProviderFactory;
+import es.diegosr.keycloak_scim_outbound.util.EmailSettings;
 import es.diegosr.keycloak_scim_outbound.util.GroupCreateTemplate;
 import es.diegosr.keycloak_scim_outbound.util.ScimMapper;
 
@@ -176,7 +177,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                         try {
                             switch (op) {
                                 case CREATE -> { // user ADDED to group
-                                    boolean changed = upsertUser(client, user, scimUserName);
+                                    boolean changed = upsertUser(client, user, scimUserName, emailSettings(t));
                                     logInfo("SCIM", t.getName(), "GROUP ADD user=%s group=%s -> %s",
                                             scimUserName, groupName, changed ? "OK" : "NO-OP");
                                 }
@@ -408,7 +409,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
 
         try {
             boolean changed = switch (action) {
-                case "CREATE", "UPDATE" -> upsertUser(client, user, scimUserName);
+                case "CREATE", "UPDATE" -> upsertUser(client, user, scimUserName, emailSettings(t));
                 case "DELETE" -> deprovisionUser(t, client, userId, scimUserName);
                 default -> false;
             };
@@ -453,20 +454,20 @@ public class ScimEventListenerProvider implements EventListenerProvider {
      * falling back to userName for users provisioned before externalId existed.
      * The PATCH also sets externalId when missing, so legacy users get it on update.
      */
-    private boolean upsertUser(ScimClient scim, UserModel user, String scimUserName) {
+    private boolean upsertUser(ScimClient scim, UserModel user, String scimUserName, EmailSettings email) {
         if (user == null) return false;
 
         final String externalId = user.getId();
         var existingId = resolveScimId(scim, externalId, scimUserName);
         if (existingId.isEmpty()) {
-            boolean created = scim.createUser(ScimMapper.buildCreateUser(user, scimUserName));
+            boolean created = scim.createUser(ScimMapper.buildCreateUser(user, scimUserName, email));
             if (created) return true;
 
             // Creation failed (likely 409). Re-resolve and PATCH.
             existingId = resolveScimId(scim, externalId, scimUserName);
-            return existingId.map(id -> scim.patchUser(id, ScimMapper.buildPatchUser(user, externalId))).orElse(false);
+            return existingId.map(id -> scim.patchUser(id, ScimMapper.buildPatchUser(user, externalId, email))).orElse(false);
         } else {
-            return scim.patchUser(existingId.get(), ScimMapper.buildPatchUser(user, externalId));
+            return scim.patchUser(existingId.get(), ScimMapper.buildPatchUser(user, externalId, email));
         }
     }
 

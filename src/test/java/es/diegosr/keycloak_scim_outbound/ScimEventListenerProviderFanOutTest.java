@@ -96,8 +96,8 @@ class ScimEventListenerProviderFanOutTest {
 
     @Test
     void groupCreateAppliesEachTargetsTemplate() {
-        Fixture fixture = fixture(Map.of(
-                "target-a", "{\"urn:example:ext\": {\"email\": \"{name}@{attr:domain}\"}}"));
+        Fixture fixture = fixture(Map.of("target-a", Map.of(ScimTargetProviderFactory.CFG_GROUP_CREATE_TEMPLATE,
+                "{\"urn:example:ext\": {\"email\": \"{name}@{attr:domain}\"}}")));
         when(fixture.group().getFirstAttribute("domain")).thenReturn("example.com");
         when(fixture.targetA().createGroup(anyString())).thenReturn(true);
         when(fixture.targetB().createGroup(anyString())).thenReturn(true);
@@ -111,8 +111,8 @@ class ScimEventListenerProviderFanOutTest {
 
     @Test
     void groupCreateIsSkippedWhenTemplateAttributeIsMissing() {
-        Fixture fixture = fixture(Map.of(
-                "target-a", "{\"urn:example:ext\": {\"email\": \"{attr:mail}\"}}"));
+        Fixture fixture = fixture(Map.of("target-a", Map.of(ScimTargetProviderFactory.CFG_GROUP_CREATE_TEMPLATE,
+                "{\"urn:example:ext\": {\"email\": \"{attr:mail}\"}}")));
         when(fixture.targetB().createGroup(anyString())).thenReturn(true);
 
         fixture.provider().onEvent(event(ResourceType.GROUP, OperationType.CREATE, "groups/" + GROUP_ID), false);
@@ -121,11 +121,48 @@ class ScimEventListenerProviderFanOutTest {
         verify(fixture.targetB(), times(1)).createGroup(anyString());
     }
 
+    @Test
+    void userUpdateHonoursEachTargetsEmailSettings() {
+        Fixture fixture = fixture(Map.of("target-a", Map.of(
+                ScimTargetProviderFactory.CFG_EMAIL_SYNC, "create",
+                ScimTargetProviderFactory.CFG_EMAIL_TYPE, "home",
+                ScimTargetProviderFactory.CFG_EMAIL_PRIMARY, "false")));
+        when(fixture.targetA().findUserIdByExternalId(USER_ID)).thenReturn(Optional.of("scim-user-a"));
+        when(fixture.targetB().findUserIdByExternalId(USER_ID)).thenReturn(Optional.of("scim-user-b"));
+        when(fixture.targetA().patchUser(anyString(), anyString())).thenReturn(true);
+        when(fixture.targetB().patchUser(anyString(), anyString())).thenReturn(true);
+
+        fixture.provider().onEvent(event(ResourceType.USER, OperationType.UPDATE, "users/" + USER_ID), false);
+
+        verify(fixture.targetA()).patchUser(eq("scim-user-a"),
+                argThat(body -> !body.contains("emails") && !body.contains("alice@example.com")));
+        verify(fixture.targetB()).patchUser(eq("scim-user-b"),
+                argThat(body -> body.contains("emails[primary eq true].value")));
+    }
+
+    @Test
+    void userCreateFollowsEachTargetsEmailSettings() {
+        Fixture fixture = fixture(Map.of(
+                "target-a", Map.of(ScimTargetProviderFactory.CFG_EMAIL_SYNC, "create",
+                        ScimTargetProviderFactory.CFG_EMAIL_TYPE, "home",
+                        ScimTargetProviderFactory.CFG_EMAIL_PRIMARY, "false"),
+                "target-b", Map.of(ScimTargetProviderFactory.CFG_EMAIL_SYNC, "never")));
+        when(fixture.targetA().createUser(anyString())).thenReturn(true);
+        when(fixture.targetB().createUser(anyString())).thenReturn(true);
+
+        fixture.provider().onEvent(event(ResourceType.USER, OperationType.CREATE, "users/" + USER_ID), false);
+
+        verify(fixture.targetA()).createUser(argThat(body ->
+                body.contains("\"type\": \"home\"") && body.contains("alice@example.com") && !body.contains("\"primary\"")));
+        verify(fixture.targetB()).createUser(argThat(body -> !body.contains("emails")));
+    }
+
     private static Fixture fixture() {
         return fixture(Map.of());
     }
 
-    private static Fixture fixture(Map<String, String> groupTemplates) {
+    /** extraConfig: target id -> additional config entries for that target. */
+    private static Fixture fixture(Map<String, Map<String, String>> extraConfig) {
         KeycloakSession session = mock(KeycloakSession.class);
         RealmProvider realms = mock(RealmProvider.class);
         UserProvider users = mock(UserProvider.class);
@@ -134,8 +171,8 @@ class ScimEventListenerProviderFanOutTest {
         UserModel user = mock(UserModel.class);
         GroupModel group = mock(GroupModel.class);
 
-        ComponentModel componentA = target("target-a", "https://target-a.example/scim/v2", groupTemplates.get("target-a"));
-        ComponentModel componentB = target("target-b", "https://target-b.example/scim/v2", groupTemplates.get("target-b"));
+        ComponentModel componentA = target("target-a", "https://target-a.example/scim/v2", extraConfig.getOrDefault("target-a", Map.of()));
+        ComponentModel componentB = target("target-b", "https://target-b.example/scim/v2", extraConfig.getOrDefault("target-b", Map.of()));
 
         when(session.realms()).thenReturn(realms);
         when(session.users()).thenReturn(users);
@@ -166,7 +203,7 @@ class ScimEventListenerProviderFanOutTest {
         return new Fixture(provider, targetA, targetB, group);
     }
 
-    private static ComponentModel target(String id, String baseUrl, String groupTemplate) {
+    private static ComponentModel target(String id, String baseUrl, Map<String, String> extraConfig) {
         ComponentModel target = new ComponentModel();
         target.setId(id);
         target.setName(id);
@@ -176,9 +213,7 @@ class ScimEventListenerProviderFanOutTest {
         config.putSingle(ScimTargetProviderFactory.CFG_BASE_URL, baseUrl);
         config.putSingle(ScimTargetProviderFactory.CFG_TOKEN, "token");
         config.putSingle(ScimTargetProviderFactory.CFG_SYNC_GROUPS, "true");
-        if (groupTemplate != null) {
-            config.putSingle(ScimTargetProviderFactory.CFG_GROUP_CREATE_TEMPLATE, groupTemplate);
-        }
+        extraConfig.forEach(config::putSingle);
         target.setConfig(config);
         return target;
     }

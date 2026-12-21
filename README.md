@@ -72,6 +72,9 @@ Once deployed:
 | **userName Strategy**       | How to build SCIM `userName` (`username`, `email`, or `attribute`)    | ✅        |
 | **userName Attribute**      | Custom user attribute name (only if strategy = `attribute`)           | ❌        |
 | **Deprovision Action**      | What to do on delete / group removal: `deactivate` (PATCH `active=false`, default) or `delete` (`DELETE /Users/{id}`) | ✅        |
+| **emailSync**               | When the user's Keycloak email is sent: `always` (default) on create and on every update, `create` on create only, `never` not at all. | ✅        |
+| **Email Type**              | SCIM `type` of the email. RFC 7643 suggests `work` (default), `home` and `other`; targets may accept further types. | ❌        |
+| **Email Primary**           | Mark the email as primary (default on). Updates then replace `emails[primary eq true].value`, otherwise `emails[type eq "<Email Type>"].value`. Turn off for targets that derive the primary email from `userName`, such as Google Cloud Identity. | ❌        |
 | **Sync Groups**             | Enable SCIM `/Groups` sync. When `true`, group create/rename/delete and membership changes are pushed to the SCIM target. **Disabled by default.** | ❌        |
 | **Sync Groups Filter**      | Comma-separated list of group names to sync (e.g. `admins,developers`). Leave blank to sync **all** groups. Names are validated against the realm on save. Only used when *Sync Groups* is enabled. | ❌        |
 | **Group Create Template**   | Optional JSON object added to every group created in SCIM, for targets that need more than `displayName` (e.g. Google Cloud Identity requires a group email). See [Group Create Template](#group-create-template). | ❌        |

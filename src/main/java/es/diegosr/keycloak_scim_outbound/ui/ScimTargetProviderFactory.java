@@ -1,6 +1,7 @@
 package es.diegosr.keycloak_scim_outbound.ui;
 
 import es.diegosr.keycloak_scim_outbound.ldapsync.ScimMembershipSync;
+import es.diegosr.keycloak_scim_outbound.util.EmailSettings;
 import es.diegosr.keycloak_scim_outbound.util.GroupCreateTemplate;
 
 import org.keycloak.component.ComponentModel;
@@ -48,6 +49,11 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
     /** Deprovisioning behavior on delete / group removal: deactivate | delete */
     public static final String CFG_DEPROVISION    = "deprovisionAction";
 
+    /** How the user's Keycloak email goes to the target (see EmailSettings). */
+    public static final String CFG_EMAIL_SYNC     = "emailSync";      // always | create | never
+    public static final String CFG_EMAIL_TYPE     = "emailType";      // work | home | other
+    public static final String CFG_EMAIL_PRIMARY  = "emailPrimary";   // true | false
+
     /** Enable SCIM /Groups sync. Disabled by default to avoid breaking existing deployments. */
     public static final String CFG_SYNC_GROUPS        = "syncGroups";
 
@@ -92,6 +98,19 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         list("Deprovisioning behavior when a user is deleted or removed from the filter group: "
             + "'deactivate' (PATCH active=false, default) or 'delete' (DELETE /Users/{id}).",
             CFG_DEPROVISION, List.of("deactivate","delete"), "deactivate", true),
+
+        list("When the user's Keycloak email is sent: 'always' (default) on create and on every update, "
+            + "'create' on create only, 'never' not at all.",
+            CFG_EMAIL_SYNC, List.of("always","create","never"), "always", true),
+
+        prop(ProviderConfigProperty.STRING_TYPE, CFG_EMAIL_TYPE,
+            "SCIM type of the email. RFC 7643 suggests 'work' (default), 'home' and 'other'; "
+            + "targets may accept further types.", false, "Email Type"),
+
+        prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_EMAIL_PRIMARY,
+            "Mark the email as primary (default). Updates then replace emails[primary eq true].value; "
+            + "otherwise they replace emails[type eq \"<emailType>\"].value. Turn off for targets that "
+            + "derive the primary email from userName.", false, "Email Primary"),
 
         prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_SYNC_GROUPS,
             "Enable SCIM /Groups sync. When true, group create/update/delete and membership changes "
@@ -158,6 +177,12 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         String deprovision = get(model, CFG_DEPROVISION, "deactivate");
         if (!"deactivate".equals(deprovision) && !"delete".equals(deprovision)) {
             throw new ComponentValidationException("Invalid deprovisionAction. Use 'deactivate' or 'delete'.");
+        }
+
+        try {
+            emailSettingsOrThrow(model);
+        } catch (IllegalArgumentException e) {
+            throw new ComponentValidationException(e.getMessage());
         }
 
         // Validate that every group name in syncGroupsFilter exists in the realm
@@ -255,6 +280,20 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         if (v == null || v.isBlank()) {
             throw new ComponentValidationException(msg);
         }
+    }
+
+    /** The target's email settings. Invalid values saved before validation existed fall back to the default. */
+    public static EmailSettings emailSettings(ComponentModel m) {
+        try {
+            return emailSettingsOrThrow(m);
+        } catch (IllegalArgumentException e) {
+            return EmailSettings.DEFAULT;
+        }
+    }
+
+    private static EmailSettings emailSettingsOrThrow(ComponentModel m) {
+        return EmailSettings.fromConfig(get(m, CFG_EMAIL_SYNC, null), get(m, CFG_EMAIL_TYPE, null),
+                get(m, CFG_EMAIL_PRIMARY, null));
     }
 
     public static String get(ComponentModel m, String key, String def) {

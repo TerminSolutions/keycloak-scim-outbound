@@ -28,23 +28,36 @@ public final class ScimMapper {
 
     /** Build SCIM User JSON for POST /Users with explicit SCIM userName (strategy-based). */
     public static String buildCreateUser(UserModel user, String scimUserName) {
+        return buildCreateUser(user, scimUserName, EmailSettings.DEFAULT);
+    }
+
+    /**
+     * Build SCIM User JSON for POST /Users. The "emails" attribute follows {@code email}: one entry
+     * with the configured type, marked primary if configured. It is omitted when the settings say
+     * so or the user has no email.
+     */
+    public static String buildCreateUser(UserModel user, String scimUserName, EmailSettings email) {
         final String given     = esc(nvl(user != null ? user.getFirstName()  : null));
         final String family    = esc(nvl(user != null ? user.getLastName()   : null));
-        final String email     = esc(nvl(user != null ? user.getEmail()      : null));
+        final String address   = esc(nvl(user != null ? user.getEmail()      : null));
         final String uname     = esc(nvl(scimUserName));
         final String extId     = esc(nvl(user != null ? user.getId()         : null));
         final String active    = (user != null && user.isEnabled()) ? "true" : "false";
+
+        final String emails = (email.onCreate() && !address.isBlank())
+            ? "\n  \"emails\": [ { \"value\": \"" + address + "\", \"type\": \"" + email.type() + "\""
+                + (email.primary() ? ", \"primary\": true" : "") + " } ],"
+            : "";
 
         return """
             {
               "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
               "externalId": "%s",
               "userName": "%s",
-              "name": { "givenName": "%s", "familyName": "%s" },
-              "emails": [ { "value": "%s", "type": "work", "primary": true } ],
+              "name": { "givenName": "%s", "familyName": "%s" },%s
               "active": %s
             }
-            """.formatted(extId, uname, given, family, email, active);
+            """.formatted(extId, uname, given, family, emails, active);
     }
 
     /** Backward-compatible wrapper: PATCH without touching externalId. */
@@ -58,9 +71,17 @@ public final class ScimMapper {
      * users that lack an externalId get one set on update/upsert.
      */
     public static String buildPatchUser(UserModel user, String externalId) {
+        return buildPatchUser(user, externalId, EmailSettings.DEFAULT);
+    }
+
+    /**
+     * Build SCIM PatchOp JSON for PATCH /Users/{id}. The email is replaced only when
+     * {@code email} syncs on update and the user has one, at {@link EmailSettings#patchPath()}.
+     */
+    public static String buildPatchUser(UserModel user, String externalId, EmailSettings email) {
         final String given  = esc(nvl(user != null ? user.getFirstName() : null));
         final String family = esc(nvl(user != null ? user.getLastName()  : null));
-        final String email  = esc(nvl(user != null ? user.getEmail()     : null));
+        final String address = esc(nvl(user != null ? user.getEmail()     : null));
         final String active = (user != null && user.isEnabled()) ? "true" : "false";
         final String extId  = esc(nvl(externalId));
 
@@ -70,7 +91,10 @@ public final class ScimMapper {
         }
         ops.append("    {\"op\":\"replace\",\"path\":\"name.givenName\",\"value\":\"").append(given).append("\"},\n");
         ops.append("    {\"op\":\"replace\",\"path\":\"name.familyName\",\"value\":\"").append(family).append("\"},\n");
-        ops.append("    {\"op\":\"replace\",\"path\":\"emails[primary eq true].value\",\"value\":\"").append(email).append("\"},\n");
+        if (email.onUpdate() && !address.isBlank()) {
+            ops.append("    {\"op\":\"replace\",\"path\":\"").append(esc(email.patchPath()))
+               .append("\",\"value\":\"").append(address).append("\"},\n");
+        }
         ops.append("    {\"op\":\"replace\",\"path\":\"active\",\"value\":").append(active).append("}");
 
         return "{\n"

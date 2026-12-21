@@ -2,6 +2,7 @@ package es.diegosr.keycloak_scim_outbound.ldapsync;
 
 import es.diegosr.keycloak_scim_outbound.http.ScimClient;
 import es.diegosr.keycloak_scim_outbound.ui.ScimTargetProviderFactory;
+import es.diegosr.keycloak_scim_outbound.util.EmailSettings;
 import es.diegosr.keycloak_scim_outbound.util.ScimMapper;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
@@ -157,7 +158,8 @@ public final class ScimMembershipSync {
 
                     try {
                         if (entry.state() == MembershipState.State.NEW_ADDED) {
-                            boolean ok = upsertUser(client, user, scimUserName);
+                            boolean ok = upsertUser(client, user, scimUserName,
+                                    ScimTargetProviderFactory.emailSettings(target));
                             if (ok) {
                                 updatedValues.remove(rawValue);
                                 MembershipState sent = new MembershipState(
@@ -279,16 +281,17 @@ public final class ScimMembershipSync {
         return (s == null || s.isBlank()) ? null : s;
     }
 
-    private static boolean upsertUser(ScimClient scim, UserModel user, String scimUserName) {
+    private static boolean upsertUser(ScimClient scim, UserModel user, String scimUserName,
+                                      EmailSettings email) {
         final String externalId = user.getId();
         Optional<String> existingId = resolveScimId(scim, externalId, scimUserName);
         if (existingId.isEmpty()) {
-            boolean created = scim.createUser(ScimMapper.buildCreateUser(user, scimUserName));
+            boolean created = scim.createUser(ScimMapper.buildCreateUser(user, scimUserName, email));
             if (created) return true;
             existingId = resolveScimId(scim, externalId, scimUserName);
-            return existingId.map(id -> scim.patchUser(id, ScimMapper.buildPatchUser(user, externalId))).orElse(false);
+            return existingId.map(id -> scim.patchUser(id, ScimMapper.buildPatchUser(user, externalId, email))).orElse(false);
         } else {
-            return scim.patchUser(existingId.get(), ScimMapper.buildPatchUser(user, externalId));
+            return scim.patchUser(existingId.get(), ScimMapper.buildPatchUser(user, externalId, email));
         }
     }
 
