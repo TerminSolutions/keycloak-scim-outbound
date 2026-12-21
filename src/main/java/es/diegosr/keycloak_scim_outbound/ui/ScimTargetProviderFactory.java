@@ -103,7 +103,7 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
 
         prop(ProviderConfigProperty.TEXT_TYPE, CFG_GROUP_CREATE_TEMPLATE,
             "Optional JSON object added to every group created in SCIM. String values may use {name}, {id} "
-            + "and {attr:<group attribute>}. Keys starting with 'urn:' are added to 'schemas'. "
+            + "and {attr:<group attribute>}. Top-level keys must be schema extension URNs; they are added to 'schemas'. "
             + "Example (Google): {\"urn:ietf:params:scim:schemas:extension:google:2.0:CloudIdentityGroup\":"
             + "{\"email\":\"{name}@example.com\"}}. Only used when Sync Groups is enabled.",
             false, "Group Create Template")

@@ -123,9 +123,9 @@ Groups are matched in SCIM by `externalId` (Keycloak UUID) first, falling back t
 Some SCIM targets require attributes on `POST /Groups` beyond `displayName` and `externalId`. Set **Group Create Template** to a JSON object; the plugin merges it into every group it creates.
 
 * String values may use placeholders: `{name}` (Keycloak group name), `{id}` (Keycloak group id) and `{attr:<attribute>}` (first value of a Keycloak group attribute).
-* Top-level keys that start with `urn:` are schema extensions and are added to `schemas` automatically.
-* `schemas`, `id`, `externalId`, `displayName`, `members` and `meta` are set by the plugin and cannot be overridden.
-* The template is checked when the configuration is saved. If a placeholder has no value for a group (e.g. the attribute is missing), the group is **not created** and an error is logged.
+* Top-level keys must be schema extension URNs; they are added to `schemas` automatically. Per RFC 7643 §3, attributes outside the core Group schema belong in their extension's container, and the core attributes (`schemas`, `id`, `externalId`, `displayName`, `members`, `meta`) are set by the plugin. The core Group schema cannot be used as an extension.
+* Inside an extension, attribute names follow RFC 7643 §2.1 (a letter, then letters, digits, `$`, `-` or `_`) and are case-insensitive, so `email` and `Email` count as duplicates. Complex attributes are one level deep (RFC 7643 §2.3.8).
+* The template is checked when the configuration is saved: it must be a single JSON object without duplicate keys or trailing content. If a placeholder has no value for a group (the attribute is missing or blank), the group is **not created** and an error is logged.
 * The template is applied when a group is created (including the upsert on group update). Renames still only patch `displayName`.
 
 Example for **Google Workspace / Cloud Identity Inbound SCIM**, which requires a unique group email:

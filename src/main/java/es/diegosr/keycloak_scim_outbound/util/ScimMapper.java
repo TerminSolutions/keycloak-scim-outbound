@@ -16,7 +16,7 @@ import java.util.Map;
 public final class ScimMapper {
 
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final String GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
+    private static final String GROUP_SCHEMA = GroupCreateTemplate.GROUP_SCHEMA;
 
     private ScimMapper() {}
 
@@ -120,7 +120,10 @@ public final class ScimMapper {
             Iterator<Map.Entry<String, JsonNode>> fields = extra.fields();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> e = fields.next();
-                if (e.getKey().startsWith("urn:")) schemas.add(e.getKey());
+                if (GroupCreateTemplate.isSchemaExtension(e.getKey())
+                        && !containsIgnoreCase(schemas, e.getKey())) {
+                    schemas.add(e.getKey());
+                }
                 group.set(e.getKey(), e.getValue());
             }
         }
@@ -169,6 +172,14 @@ public final class ScimMapper {
     }
 
     /* ===== helpers ===== */
+
+    /** RFC 7643 §3: no duplicate values in schemas. URNs compare case-insensitively. */
+    private static boolean containsIgnoreCase(ArrayNode values, String value) {
+        for (JsonNode v : values) {
+            if (v.asText().equalsIgnoreCase(value)) return true;
+        }
+        return false;
+    }
 
     /** JSON escape for string values. */
     public static String esc(String s) {
