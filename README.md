@@ -69,6 +69,7 @@ Once deployed:
 | **SCIM Base URL**           | Base endpoint of your SCIM API, e.g. `https://app.example.com/scim/v2` | ✅        |
 | **SCIM Token**              | Bearer token for authenticating with the SCIM target                  | ✅        |
 | **Filter Group (optional)** | Only users in this group will be provisioned                          | ❌        |
+| **Filter Group: Include Subgroups** | Count members of subgroups of the filter group as members (e.g. `/staff/board` for filter group `staff`). Removing a user from one subgroup deprovisions them only if they are in no other group below the filter group. Default off: direct membership only. | ❌        |
 | **userName Strategy**       | How to build SCIM `userName` (`username`, `email`, or `attribute`)    | ✅        |
 | **userName Attribute**      | Custom user attribute name (only if strategy = `attribute`)           | ❌        |
 | **Deprovision Action**      | What to do on delete / group removal: `deactivate` (PATCH `active=false`, default) or `delete` (`DELETE /Users/{id}`) | ✅        |
@@ -126,6 +127,7 @@ Membership updates in SCIM only apply to **users that are already provisioned**.
 - **No initial full-sync**: enabling *Sync Groups* does not retroactively push existing groups or their current members. Only events that happen *after* enabling will be processed. To seed existing groups, trigger a group update or re-create them.
 - **Permissions are not assigned**: creating a group via SCIM does not automatically grant it any permissions in the target system. Permission assignment must be done manually in the target after the group is created.
 - **Top-level groups only**: nested Keycloak sub-groups fire the same `GROUP` events and are synced as flat groups in SCIM (SCIM v2 Groups do not have a native hierarchy).
+- **Subgroups**: creating a subgroup is recorded by Keycloak as `groups/{parentId}/children`; the plugin takes the new group from the event representation, so *admin events with details* must be enabled. Deleting a whole subgroup removes its memberships without membership events: members who are then in no group below the filter group keep their SCIM account until their next change.
 - **Target must support `/Groups`**: not all SCIM implementations expose the Groups resource. Check your target's documentation or `ServiceProviderConfig` before enabling.
 
 ---

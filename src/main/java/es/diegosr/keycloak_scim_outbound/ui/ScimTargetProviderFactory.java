@@ -39,6 +39,12 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
     public static final String CFG_TOKEN          = "token";
     public static final String CFG_FILTER_GROUP   = "filterGroup";       // optional
 
+    /**
+     * When true, members of subgroups of the filter group count as members of the filter group
+     * (Keycloak's own semantics for group hierarchies). Default false: direct membership only.
+     */
+    public static final String CFG_FILTER_GROUP_SUBGROUPS = "filterGroupIncludeSubgroups";
+
     /** How to build SCIM userName: username | email | attribute */
     public static final String CFG_UNAME_STRATEGY = "userNameStrategy";
     /** Attribute name when strategy=attribute */
@@ -75,6 +81,11 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
             "SCIM Bearer token used to authenticate against the target.", true, "SCIM Token"),
         prop(ProviderConfigProperty.STRING_TYPE,  CFG_FILTER_GROUP,
             "Optional group filter. If set, only users in this Keycloak group will be provisioned.", false, "Filter Group (optional)"),
+
+        prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_FILTER_GROUP_SUBGROUPS,
+            "Count members of subgroups of the filter group as members (e.g. /staff/board for filter group staff). "
+            + "Removing a user from one subgroup deprovisions them only if they are in no other group below the "
+            + "filter group. Default off: direct membership only.", false, "Filter Group: Include Subgroups"),
 
         list("How to build SCIM 'userName': 'username' (Keycloak username), 'email', or a custom user attribute.",
             CFG_UNAME_STRATEGY, List.of("username","email","attribute"), "username", true),
@@ -232,6 +243,11 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         if (v == null || v.isBlank()) {
             throw new ComponentValidationException(msg);
         }
+    }
+
+    /** True if the target counts subgroup members as members of the filter group. */
+    public static boolean includesSubgroups(ComponentModel m) {
+        return "true".equalsIgnoreCase(get(m, CFG_FILTER_GROUP_SUBGROUPS, "false"));
     }
 
     public static String get(ComponentModel m, String key, String def) {
