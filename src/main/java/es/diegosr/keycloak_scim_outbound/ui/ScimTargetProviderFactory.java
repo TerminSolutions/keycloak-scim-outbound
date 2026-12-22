@@ -39,6 +39,12 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
     public static final String CFG_TOKEN          = "token";
     public static final String CFG_FILTER_GROUP   = "filterGroup";       // optional
 
+    /**
+     * When true, members of subgroups of the filter group count as members of the filter group
+     * (Keycloak's own semantics for group hierarchies). Default false: direct membership only.
+     */
+    public static final String CFG_FILTER_GROUP_SUBGROUPS = "filterGroupIncludeSubgroups";
+
     /** How to build SCIM userName: username | email | attribute */
     public static final String CFG_UNAME_STRATEGY = "userNameStrategy";
     /** Attribute name when strategy=attribute */
@@ -55,6 +61,12 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
      * When blank, all groups are synced. Only meaningful when CFG_SYNC_GROUPS is true.
      */
     public static final String CFG_SYNC_GROUPS_FILTER = "syncGroupsFilter";
+
+    /**
+     * When true, a synced SCIM group also holds the members of the Keycloak group's subgroups
+     * (effective membership). Default false: direct members only.
+     */
+    public static final String CFG_SYNC_GROUPS_SUBGROUPS = "syncGroupsIncludeSubgroups";
 
     private static ProviderConfigProperty list(String help, String name, List<String> options, String def, boolean required) {
         ProviderConfigProperty p = new ProviderConfigProperty();
@@ -76,6 +88,11 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         prop(ProviderConfigProperty.STRING_TYPE,  CFG_FILTER_GROUP,
             "Optional group filter. If set, only users in this Keycloak group will be provisioned.", false, "Filter Group (optional)"),
 
+        prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_FILTER_GROUP_SUBGROUPS,
+            "Count members of subgroups of the filter group as members (e.g. /staff/board for filter group staff). "
+            + "Removing a user from one subgroup deprovisions them only if they are in no other group below the "
+            + "filter group. Default off: direct membership only.", false, "Filter Group: Include Subgroups"),
+
         list("How to build SCIM 'userName': 'username' (Keycloak username), 'email', or a custom user attribute.",
             CFG_UNAME_STRATEGY, List.of("username","email","attribute"), "username", true),
 
@@ -92,7 +109,13 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
 
         prop(ProviderConfigProperty.STRING_TYPE, CFG_SYNC_GROUPS_FILTER,
             "Group names to sync, separated by commas (e.g. admins,developers). Leave empty to sync all groups. Only used when Sync Groups is enabled.",
-            false, "Sync Groups Filter")
+            false, "Sync Groups Filter"),
+
+        prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_SYNC_GROUPS_SUBGROUPS,
+            "A synced group also holds the members of its subgroups: joining /staff/board adds the user to the "
+            + "SCIM groups of board and of staff (if both are synced). Leaving removes the user from a group only "
+            + "if they are no longer in it or below it. Default off: direct members only.",
+            false, "Sync Groups: Include Subgroup Members")
     );
 
     @Override
@@ -232,6 +255,16 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         if (v == null || v.isBlank()) {
             throw new ComponentValidationException(msg);
         }
+    }
+
+    /** True if synced groups also hold the members of their subgroups. */
+    public static boolean syncGroupsIncludeSubgroups(ComponentModel m) {
+        return "true".equalsIgnoreCase(get(m, CFG_SYNC_GROUPS_SUBGROUPS, "false"));
+    }
+
+    /** True if the target counts subgroup members as members of the filter group. */
+    public static boolean includesSubgroups(ComponentModel m) {
+        return "true".equalsIgnoreCase(get(m, CFG_FILTER_GROUP_SUBGROUPS, "false"));
     }
 
     public static String get(ComponentModel m, String key, String def) {

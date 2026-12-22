@@ -19,6 +19,7 @@ import org.keycloak.events.admin.ResourceType;
 import org.keycloak.models.*;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -167,7 +168,8 @@ public class ScimEventListenerProvider implements EventListenerProvider {
 
                 // A) Filter-group user provisioning (existing behavior)
                 final String cfgGroup = ScimTargetProviderFactory.get(t, ScimTargetProviderFactory.CFG_FILTER_GROUP, null);
-                if (cfgGroup != null && !cfgGroup.isBlank() && cfgGroup.equals(groupName)) {
+                if (cfgGroup != null && !cfgGroup.isBlank()
+                        && (cfgGroup.equals(groupName) || (includesSubgroups(t) && isBelow(group, cfgGroup)))) {
                     if (op != OperationType.DELETE && (scimUserName == null || scimUserName.isBlank())) {
                         logErr("SCIM", t.getName(), "Cannot resolve SCIM userName for user=%s. Skipping filter-group event.", username);
                     } else {
@@ -179,6 +181,11 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                                             scimUserName, groupName, changed ? "OK" : "NO-OP");
                                 }
                                 case DELETE -> { // user REMOVED from group
+                                    if (includesSubgroups(t) && isInFilterGroup(user, cfgGroup, true)) {
+                                        logInfo("SCIM", t.getName(), "GROUP REMOVE user=%s group=%s -> still in another group below '%s', kept",
+                                                scimUserName, groupName, cfgGroup);
+                                        break;
+                                    }
                                     boolean changed = deprovisionUser(t, client, userId, scimUserName);
                                     logInfo("SCIM", t.getName(), "GROUP REMOVE user=%s group=%s -> %s",
                                             scimUserName, groupName, changed ? "OK" : "NO-OP");
@@ -192,31 +199,22 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                     }
                 }
 
-                // B) Sync group membership in SCIM (only when syncGroups is explicitly enabled)
-                if ("true".equalsIgnoreCase(get(t, CFG_SYNC_GROUPS, "false"))
-                        && isGroupAllowedForSync(t, groupName)) {
-                    try {
-                        final Optional<String> scimGroupId = resolveScimGroupId(client, groupId, groupName);
-                        if (scimGroupId.isEmpty()) {
-                            logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM group not found (groupId=%s name=%s), skipping",
-                                    op, groupId, groupName);
-                        } else {
-                            final Optional<String> scimUserId = resolveScimId(client, userId, scimUserName);
-                            if (scimUserId.isEmpty()) {
-                                logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM user not found (userId=%s), skipping",
-                                        op, userId);
-                            } else {
-                                boolean ok = switch (op) {
-                                    case CREATE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("add", scimUserId.get()));
-                                    case DELETE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("remove", scimUserId.get()));
-                                    default -> false;
-                                };
-                                logInfo("SCIM", t.getName(), "MEMBERSHIP %s user=%s group=%s -> %s",
-                                        op, username, groupName, ok ? "OK" : "NO-OP");
-                            }
+                // B) Sync group membership in SCIM (only when syncGroups is explicitly enabled).
+                // With syncGroupsIncludeSubgroups, a synced group also holds the members of its
+                // subgroups: the change applies to the group and to every synced ancestor.
+                if ("true".equalsIgnoreCase(get(t, CFG_SYNC_GROUPS, "false"))) {
+                    final boolean effective = syncGroupsIncludeSubgroups(t);
+                    final List<GroupModel> affected = new ArrayList<>();
+                    for (GroupModel g = group; g != null; g = effective ? g.getParent() : null) {
+                        if (isGroupAllowedForSync(t, g.getName())) affected.add(g);
+                    }
+                    for (GroupModel g : affected) {
+                        if (op == OperationType.DELETE && effective && isMemberAtOrBelow(user, g)) {
+                            logInfo("SCIM", t.getName(), "MEMBERSHIP DELETE user=%s group=%s -> still in it or below, kept",
+                                    username, g.getName());
+                            continue;
                         }
-                    } catch (Exception e) {
-                        logErr("SCIM", t.getName(), "MEMBERSHIP %s group=%s ERROR: %s", op, groupName, e.getMessage());
+                        syncMembership(client, t, op, g, userId, username, scimUserName);
                     }
                 }
             }
@@ -252,7 +250,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
 
             final String raw     = adminEvent.getResourcePath();
             final String path    = (raw != null && !raw.startsWith("/")) ? "/" + raw : raw;
-            final String groupId = extractSegmentAfter(path, "/groups/");
+            final String groupId = groupIdOfGroupEvent(adminEvent, path);
             if (groupId == null) return;
 
             final GroupModel    group     = session.groups().getGroupById(realm, groupId);
@@ -357,6 +355,81 @@ public class ScimEventListenerProvider implements EventListenerProvider {
         return details == null ? null : nullIfBlank(details.get(Details.USERNAME));
     }
 
+    /**
+     * Group id a GROUP admin event is about. Creating a subgroup (and moving a group under a
+     * parent) is recorded as "groups/{parentId}/children": the affected group is then the one in
+     * the representation, not the parent in the path. Without a representation (admin events
+     * without details) that group is unknown and the event is skipped.
+     */
+    static String groupIdOfGroupEvent(AdminEvent adminEvent, String path) {
+        if (path != null && path.endsWith("/children")) {
+            String representation = adminEvent.getRepresentation();
+            if (representation == null || representation.isBlank()) {
+                logInfo("SCIM", "group", "Subgroup event without representation (enable admin events with details): %s", path);
+                return null;
+            }
+            try {
+                JsonNode id = JSON.readTree(representation).path("id");
+                return id.isTextual() ? nullIfBlank(id.asText()) : null;
+            } catch (Exception e) {
+                logErr("SCIM", "group", "Could not parse subgroup representation for %s", path);
+                return null;
+            }
+        }
+        return extractSegmentAfter(path, "/groups/");
+    }
+
+    /** Adds or removes one user in the SCIM counterpart of one group. */
+    private void syncMembership(ScimClient client, ComponentModel t, OperationType op, GroupModel g,
+                                String userId, String username, String scimUserName) {
+        try {
+            final Optional<String> scimGroupId = resolveScimGroupId(client, g.getId(), g.getName());
+            if (scimGroupId.isEmpty()) {
+                logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM group not found (groupId=%s name=%s), skipping",
+                        op, g.getId(), g.getName());
+                return;
+            }
+            final Optional<String> scimUserId = resolveScimId(client, userId, scimUserName);
+            if (scimUserId.isEmpty()) {
+                logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM user not found (userId=%s), skipping", op, userId);
+                return;
+            }
+            boolean ok = switch (op) {
+                case CREATE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("add", scimUserId.get()));
+                case DELETE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("remove", scimUserId.get()));
+                default -> false;
+            };
+            logInfo("SCIM", t.getName(), "MEMBERSHIP %s user=%s group=%s -> %s", op, username, g.getName(), ok ? "OK" : "NO-OP");
+        } catch (Exception e) {
+            logErr("SCIM", t.getName(), "MEMBERSHIP %s group=%s ERROR: %s", op, g.getName(), e.getMessage());
+        }
+    }
+
+    /** True if the user is a direct member of {@code group} or of a group below it (by id). */
+    static boolean isMemberAtOrBelow(UserModel user, GroupModel group) {
+        if (user == null) return false;
+        return user.getGroupsStream().anyMatch(g -> {
+            for (GroupModel a = g; a != null; a = a.getParent()) {
+                if (group.getId().equals(a.getId())) return true;
+            }
+            return false;
+        });
+    }
+
+    /** True if the group or one of its ancestors is named {@code name}. */
+    static boolean isBelow(GroupModel group, String name) {
+        for (GroupModel g = group; g != null; g = g.getParent()) {
+            if (name.equals(g.getName())) return true;
+        }
+        return false;
+    }
+
+    /** Filter-group membership: direct by name, or with subgroups also through any ancestor. */
+    static boolean isInFilterGroup(UserModel user, String filterGroup, boolean includeSubgroups) {
+        if (user == null) return false;
+        return user.getGroupsStream().anyMatch(g -> includeSubgroups ? isBelow(g, filterGroup) : filterGroup.equals(g.getName()));
+    }
+
     private static String usernameFromAdminRepresentation(AdminEvent adminEvent) {
         String representation = adminEvent.getRepresentation();
         if (representation == null || representation.isBlank()) return null;
@@ -391,7 +464,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 logInfo("SCIM", t.getName(), "User model not found; skipping due to group filter.");
                 return;
             }
-            boolean inGroup = user.getGroupsStream().anyMatch(g -> g.getName().equals(group));
+            boolean inGroup = isInFilterGroup(user, group, includesSubgroups(t));
             if (!inGroup) {
                 logInfo("SCIM", t.getName(), "User %s does not belong to group '%s'. Skipping.", username, group);
                 return;
