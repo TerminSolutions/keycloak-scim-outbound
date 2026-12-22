@@ -199,7 +199,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 if ("true".equalsIgnoreCase(get(t, CFG_SYNC_GROUPS, "false"))
                         && isGroupAllowedForSync(t, groupName)) {
                     try {
-                        final Optional<String> scimGroupId = resolveScimGroupId(client, groupId, groupName);
+                        final Optional<String> scimGroupId = resolveScimGroupId(client, groupId, groupDisplayName(t, group));
                         if (scimGroupId.isEmpty()) {
                             logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM group not found (groupId=%s name=%s), skipping",
                                     op, groupId, groupName);
@@ -293,9 +293,9 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                                 logErr("SCIM", t.getName(), "GROUP UPDATE: group not found (id=%s)", groupId);
                                 break;
                             }
-                            final Optional<String> scimId = resolveScimGroupId(client, groupId, groupName);
+                            final Optional<String> scimId = resolveScimGroupId(client, groupId, groupDisplayName(t, group));
                             if (scimId.isPresent()) {
-                                boolean ok = client.patchGroup(scimId.get(), ScimMapper.buildPatchGroupDisplayName(groupName));
+                                boolean ok = client.patchGroup(scimId.get(), ScimMapper.buildPatchGroupDisplayName(groupDisplayName(t, group)));
                                 logInfo("SCIM", t.getName(), "GROUP UPDATE name=%s -> %s", groupName, ok ? "OK" : "FAILED");
                             } else {
                                 final Optional<String> payload = buildCreateGroupPayload(t, group);
@@ -529,17 +529,32 @@ public class ScimEventListenerProvider implements EventListenerProvider {
     private Optional<String> buildCreateGroupPayload(ComponentModel t, GroupModel group) {
         final String template = get(t, CFG_GROUP_CREATE_TEMPLATE, null);
         if (template == null || template.isBlank()) {
-            return Optional.of(ScimMapper.buildCreateGroup(group.getName(), group.getId()));
+            return Optional.of(ScimMapper.buildCreateGroup(groupDisplayName(t, group), group.getId()));
         }
         try {
             final ObjectNode extra = GroupCreateTemplate.render(
                     template, group.getName(), group.getId(), group::getFirstAttribute);
-            return Optional.of(ScimMapper.buildCreateGroup(group.getName(), group.getId(), extra));
+            return Optional.of(ScimMapper.buildCreateGroup(groupDisplayName(t, group), group.getId(), extra));
         } catch (GroupCreateTemplate.TemplateException e) {
             logErr("SCIM", t.getName(), "GROUP name=%s: Group Create Template %s. Not creating the group.",
                     group.getName(), e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /**
+     * SCIM displayName of a group: the value of the group attribute named by
+     * groupDisplayNameAttribute when the target sets one and the group has a non-blank value,
+     * otherwise the Keycloak group name.
+     */
+    static String groupDisplayName(ComponentModel t, GroupModel group) {
+        if (group == null) return null;
+        final String attribute = get(t, CFG_GROUP_DISPLAY_NAME_ATTRIBUTE, null);
+        if (attribute != null && !attribute.isBlank()) {
+            final String value = group.getFirstAttribute(attribute.trim());
+            if (value != null && !value.isBlank()) return value;
+        }
+        return group.getName();
     }
 
     /** Prefer externalId lookup; fall back to displayName for groups. */

@@ -69,6 +69,13 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
      */
     public static final String CFG_GROUP_CREATE_TEMPLATE = "groupCreateTemplate";
 
+    /**
+     * Optional name of a group attribute whose value is sent as the SCIM group displayName
+     * (e.g. a human-readable name with spaces or umlauts). Without it, or when a group has no
+     * value, the Keycloak group name is used.
+     */
+    public static final String CFG_GROUP_DISPLAY_NAME_ATTRIBUTE = "groupDisplayNameAttribute";
+
     private static ProviderConfigProperty list(String help, String name, List<String> options, String def, boolean required) {
         ProviderConfigProperty p = new ProviderConfigProperty();
         p.setType(ProviderConfigProperty.LIST_TYPE);
@@ -125,7 +132,13 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
             + "and {attr:<group attribute>}. Top-level keys must be schema extension URNs; they are added to 'schemas'. "
             + "Example (Google): {\"urn:ietf:params:scim:schemas:extension:google:2.0:CloudIdentityGroup\":"
             + "{\"email\":\"{name}@example.com\"}}. Only used when Sync Groups is enabled.",
-            false, "Group Create Template")
+            false, "Group Create Template"),
+
+        prop(ProviderConfigProperty.STRING_TYPE, CFG_GROUP_DISPLAY_NAME_ATTRIBUTE,
+            "Optional group attribute whose value is sent as the SCIM displayName of a group, on create and on "
+            + "rename (e.g. 'displayName' holding 'Staff Board' for group 'board'). Groups without a value use "
+            + "their Keycloak name. The Group Create Template's {name} stays the Keycloak name.",
+            false, "Group Display Name Attribute")
     );
 
     @Override
