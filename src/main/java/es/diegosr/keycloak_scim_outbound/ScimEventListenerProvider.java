@@ -199,7 +199,9 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 if ("true".equalsIgnoreCase(get(t, CFG_SYNC_GROUPS, "false"))
                         && isGroupAllowedForSync(t, groupName)) {
                     try {
-                        final Optional<String> scimGroupId = resolveScimGroupId(client, groupId, groupDisplayName(t, group));
+                        final Optional<String> scimGroupId = (op == OperationType.CREATE)
+                                ? resolveOrCreateScimGroup(client, t, group)
+                                : resolveScimGroupId(client, groupId, groupDisplayName(t, group));
                         if (scimGroupId.isEmpty()) {
                             logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM group not found (groupId=%s name=%s), skipping",
                                     op, groupId, groupName);
@@ -540,6 +542,22 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                     group.getName(), e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /**
+     * The SCIM id of a synced group, creating the group first when it is missing. A group is
+     * created on its own GROUP event, which can pass before group sync covers it (e.g. the
+     * group was created before it was added to syncGroupsFilter, or before the target
+     * existed); the first member added afterwards then creates it instead of being skipped.
+     */
+    Optional<String> resolveOrCreateScimGroup(ScimClient client, ComponentModel t, GroupModel group) {
+        Optional<String> id = resolveScimGroupId(client, group.getId(), groupDisplayName(t, group));
+        if (id.isPresent()) return id;
+        final Optional<String> payload = buildCreateGroupPayload(t, group);
+        if (payload.isEmpty()) return Optional.empty();
+        boolean created = client.createGroup(payload.get());
+        logInfo("SCIM", t.getName(), "GROUP CREATE (on first member) name=%s -> %s", group.getName(), created ? "OK" : "FAILED");
+        return created ? resolveScimGroupId(client, group.getId(), groupDisplayName(t, group)) : Optional.empty();
     }
 
     /**

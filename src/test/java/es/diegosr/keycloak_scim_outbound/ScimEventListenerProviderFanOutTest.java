@@ -169,6 +169,37 @@ class ScimEventListenerProviderFanOutTest {
     }
 
     @Test
+    void firstMemberCreatesAMissingSyncedGroup() {
+        Fixture fixture = fixture(Map.of("target-a", Map.of(
+                ScimTargetProviderFactory.CFG_GROUP_DISPLAY_NAME_ATTRIBUTE, "displayName",
+                ScimTargetProviderFactory.CFG_GROUP_CREATE_TEMPLATE,
+                "{\"urn:example:ext\": {\"email\": \"{name}@example.com\"}}")));
+        when(fixture.group().getFirstAttribute("displayName")).thenReturn("Team");
+        // missing at first, found after the create
+        when(fixture.targetA().findGroupIdByExternalId(GROUP_ID)).thenReturn(Optional.empty(), Optional.of("scim-group-a"));
+        when(fixture.targetA().createGroup(anyString())).thenReturn(true);
+        when(fixture.targetA().findUserIdByExternalId(USER_ID)).thenReturn(Optional.of("scim-user-a"));
+        when(fixture.targetA().patchGroup(anyString(), anyString())).thenReturn(true);
+
+        fixture.provider().onEvent(event(ResourceType.GROUP_MEMBERSHIP, OperationType.CREATE,
+                "users/" + USER_ID + "/groups/" + GROUP_ID), false);
+
+        verify(fixture.targetA()).createGroup(argThat(body -> body.contains("team@example.com") && body.contains("Team")));
+        verify(fixture.targetA()).patchGroup(eq("scim-group-a"), argThat(body -> body.contains("scim-user-a")));
+    }
+
+    @Test
+    void removingAMemberNeverCreatesAGroup() {
+        Fixture fixture = fixture(Map.of());
+        when(fixture.targetA().findUserIdByExternalId(USER_ID)).thenReturn(Optional.of("scim-user-a"));
+
+        fixture.provider().onEvent(event(ResourceType.GROUP_MEMBERSHIP, OperationType.DELETE,
+                "users/" + USER_ID + "/groups/" + GROUP_ID), false);
+
+        verify(fixture.targetA(), never()).createGroup(anyString());
+    }
+
+    @Test
     void userUpdateHonoursEachTargetsEmailSettings() {
         Fixture fixture = fixture(Map.of("target-a", Map.of(
                 ScimTargetProviderFactory.CFG_EMAIL_SYNC, "create",
