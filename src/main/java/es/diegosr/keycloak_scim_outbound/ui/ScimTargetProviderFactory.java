@@ -1,6 +1,8 @@
 package es.diegosr.keycloak_scim_outbound.ui;
 
 import es.diegosr.keycloak_scim_outbound.ldapsync.ScimMembershipSync;
+import es.diegosr.keycloak_scim_outbound.util.EmailSettings;
+import es.diegosr.keycloak_scim_outbound.util.GroupCreateTemplate;
 
 import org.keycloak.component.ComponentModel;
 import org.keycloak.component.ComponentValidationException;
@@ -47,6 +49,11 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
     /** Deprovisioning behavior on delete / group removal: deactivate | delete */
     public static final String CFG_DEPROVISION    = "deprovisionAction";
 
+    /** How the user's Keycloak email goes to the target (see EmailSettings). */
+    public static final String CFG_EMAIL_SYNC     = "emailSync";      // always | create | never
+    public static final String CFG_EMAIL_TYPE     = "emailType";      // work | home | other
+    public static final String CFG_EMAIL_PRIMARY  = "emailPrimary";   // true | false
+
     /** Enable SCIM /Groups sync. Disabled by default to avoid breaking existing deployments. */
     public static final String CFG_SYNC_GROUPS        = "syncGroups";
 
@@ -55,6 +62,19 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
      * When blank, all groups are synced. Only meaningful when CFG_SYNC_GROUPS is true.
      */
     public static final String CFG_SYNC_GROUPS_FILTER = "syncGroupsFilter";
+
+    /**
+     * Optional JSON object merged into the body of POST /Groups (see GroupCreateTemplate).
+     * Needed by targets that require extra group attributes, e.g. Google Cloud Identity's group email.
+     */
+    public static final String CFG_GROUP_CREATE_TEMPLATE = "groupCreateTemplate";
+
+    /**
+     * Optional name of a group attribute whose value is sent as the SCIM group displayName
+     * (e.g. a human-readable name with spaces or umlauts). Without it, or when a group has no
+     * value, the Keycloak group name is used.
+     */
+    public static final String CFG_GROUP_DISPLAY_NAME_ATTRIBUTE = "groupDisplayNameAttribute";
 
     private static ProviderConfigProperty list(String help, String name, List<String> options, String def, boolean required) {
         ProviderConfigProperty p = new ProviderConfigProperty();
@@ -86,13 +106,39 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
             + "'deactivate' (PATCH active=false, default) or 'delete' (DELETE /Users/{id}).",
             CFG_DEPROVISION, List.of("deactivate","delete"), "deactivate", true),
 
+        list("When the user's Keycloak email is sent: 'always' (default) on create and on every update, "
+            + "'create' on create only, 'never' not at all.",
+            CFG_EMAIL_SYNC, List.of("always","create","never"), "always", true),
+
+        prop(ProviderConfigProperty.STRING_TYPE, CFG_EMAIL_TYPE,
+            "SCIM type of the email. RFC 7643 suggests 'work' (default), 'home' and 'other'; "
+            + "targets may accept further types.", false, "Email Type"),
+
+        prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_EMAIL_PRIMARY,
+            "Mark the email as primary (default). Updates then replace emails[primary eq true].value; "
+            + "otherwise they replace emails[type eq \"<emailType>\"].value. Turn off for targets that "
+            + "derive the primary email from userName.", false, "Email Primary"),
+
         prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_SYNC_GROUPS,
             "Enable SCIM /Groups sync. When true, group create/update/delete and membership changes "
             + "are pushed to SCIM /Groups. Disabled by default.", false, "Sync Groups"),
 
         prop(ProviderConfigProperty.STRING_TYPE, CFG_SYNC_GROUPS_FILTER,
             "Group names to sync, separated by commas (e.g. admins,developers). Leave empty to sync all groups. Only used when Sync Groups is enabled.",
-            false, "Sync Groups Filter")
+            false, "Sync Groups Filter"),
+
+        prop(ProviderConfigProperty.TEXT_TYPE, CFG_GROUP_CREATE_TEMPLATE,
+            "Optional JSON object added to every group created in SCIM. String values may use {name}, {id} "
+            + "and {attr:<group attribute>}. Top-level keys must be schema extension URNs; they are added to 'schemas'. "
+            + "Example (Google): {\"urn:ietf:params:scim:schemas:extension:google:2.0:CloudIdentityGroup\":"
+            + "{\"email\":\"{name}@example.com\"}}. Only used when Sync Groups is enabled.",
+            false, "Group Create Template"),
+
+        prop(ProviderConfigProperty.STRING_TYPE, CFG_GROUP_DISPLAY_NAME_ATTRIBUTE,
+            "Optional group attribute whose value is sent as the SCIM displayName of a group, on create and on "
+            + "rename (e.g. 'displayName' holding 'Staff Board' for group 'board'). Groups without a value use "
+            + "their Keycloak name. The Group Create Template's {name} stays the Keycloak name.",
+            false, "Group Display Name Attribute")
     );
 
     @Override
@@ -146,6 +192,12 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
             throw new ComponentValidationException("Invalid deprovisionAction. Use 'deactivate' or 'delete'.");
         }
 
+        try {
+            emailSettingsOrThrow(model);
+        } catch (IllegalArgumentException e) {
+            throw new ComponentValidationException(e.getMessage());
+        }
+
         // Validate that every group name in syncGroupsFilter exists in the realm
         String groupsFilter = get(model, CFG_SYNC_GROUPS_FILTER, null);
         if (groupsFilter != null && !groupsFilter.isBlank()) {
@@ -160,6 +212,15 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
                     throw new ComponentValidationException(
                             "Sync Groups Filter: group '" + n + "' does not exist in realm '" + realm.getName() + "'.");
                 }
+            }
+        }
+
+        String groupTemplate = get(model, CFG_GROUP_CREATE_TEMPLATE, null);
+        if (groupTemplate != null && !groupTemplate.isBlank()) {
+            try {
+                GroupCreateTemplate.parse(groupTemplate);
+            } catch (GroupCreateTemplate.TemplateException e) {
+                throw new ComponentValidationException("Group Create Template " + e.getMessage());
             }
         }
     }
@@ -232,6 +293,20 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         if (v == null || v.isBlank()) {
             throw new ComponentValidationException(msg);
         }
+    }
+
+    /** The target's email settings. Invalid values saved before validation existed fall back to the default. */
+    public static EmailSettings emailSettings(ComponentModel m) {
+        try {
+            return emailSettingsOrThrow(m);
+        } catch (IllegalArgumentException e) {
+            return EmailSettings.DEFAULT;
+        }
+    }
+
+    private static EmailSettings emailSettingsOrThrow(ComponentModel m) {
+        return EmailSettings.fromConfig(get(m, CFG_EMAIL_SYNC, null), get(m, CFG_EMAIL_TYPE, null),
+                get(m, CFG_EMAIL_PRIMARY, null));
     }
 
     public static String get(ComponentModel m, String key, String def) {

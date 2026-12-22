@@ -72,8 +72,13 @@ Once deployed:
 | **userName Strategy**       | How to build SCIM `userName` (`username`, `email`, or `attribute`)    | ✅        |
 | **userName Attribute**      | Custom user attribute name (only if strategy = `attribute`)           | ❌        |
 | **Deprovision Action**      | What to do on delete / group removal: `deactivate` (PATCH `active=false`, default) or `delete` (`DELETE /Users/{id}`) | ✅        |
+| **emailSync**               | When the user's Keycloak email is sent: `always` (default) on create and on every update, `create` on create only, `never` not at all. | ✅        |
+| **Email Type**              | SCIM `type` of the email. RFC 7643 suggests `work` (default), `home` and `other`; targets may accept further types. | ❌        |
+| **Email Primary**           | Mark the email as primary (default on). Updates then replace `emails[primary eq true].value`, otherwise `emails[type eq "<Email Type>"].value`. Turn off for targets that derive the primary email from `userName`, such as Google Cloud Identity. | ❌        |
 | **Sync Groups**             | Enable SCIM `/Groups` sync. When `true`, group create/rename/delete and membership changes are pushed to the SCIM target. **Disabled by default.** | ❌        |
 | **Sync Groups Filter**      | Comma-separated list of group names to sync (e.g. `admins,developers`). Leave blank to sync **all** groups. Names are validated against the realm on save. Only used when *Sync Groups* is enabled. | ❌        |
+| **Group Create Template**   | Optional JSON object added to every group created in SCIM, for targets that need more than `displayName` (e.g. Google Cloud Identity requires a group email). See [Group Create Template](#group-create-template). | ❌        |
+| **Group Display Name Attribute** | Optional group attribute whose value is sent as the SCIM `displayName` of a group, on create and on rename (e.g. `displayName` holding `Staff Board` for group `board`). Groups without a value use their Keycloak name. The template's `{name}` stays the Keycloak name. | ❌        |
 
 ---
 
@@ -116,6 +121,28 @@ In the provider configuration (*User Federation → keycloak-scim-outbound*):
 | User removed from group | `PATCH /Groups/{id}` — removes the member using the SCIM path-filter form: `members[value eq "<userId>"]` (RFC 7644 §3.5.2) |
 
 Groups are matched in SCIM by `externalId` (Keycloak UUID) first, falling back to `displayName`. The `externalId` is set at creation time, so renames do not break the link.
+
+### Group Create Template
+
+Some SCIM targets require attributes on `POST /Groups` beyond `displayName` and `externalId`. Set **Group Create Template** to a JSON object; the plugin merges it into every group it creates.
+
+* String values may use placeholders: `{name}` (Keycloak group name), `{id}` (Keycloak group id) and `{attr:<attribute>}` (first value of a Keycloak group attribute).
+* Top-level keys must be schema extension URNs; they are added to `schemas` automatically. Per RFC 7643 §3, attributes outside the core Group schema belong in their extension's container, and the core attributes (`schemas`, `id`, `externalId`, `displayName`, `members`, `meta`) are set by the plugin. The core Group schema cannot be used as an extension.
+* Inside an extension, attribute names follow RFC 7643 §2.1 (a letter, then letters, digits, `$`, `-` or `_`) and are case-insensitive, so `email` and `Email` count as duplicates. Complex attributes are one level deep (RFC 7643 §2.3.8).
+* The template is checked when the configuration is saved: it must be a single JSON object without duplicate keys or trailing content. If a placeholder has no value for a group (the attribute is missing or blank), the group is **not created** and an error is logged.
+* The template is applied when a group is created (including the upsert on group update). Renames still only patch `displayName`.
+
+Example for **Google Workspace / Cloud Identity Inbound SCIM**, which requires a unique group email:
+
+```json
+{
+  "urn:ietf:params:scim:schemas:extension:google:2.0:CloudIdentityGroup": {
+    "email": "{name}@example.com"
+  }
+}
+```
+
+Use `{attr:email}` instead of `{name}@...` to take the address from a group attribute.
 
 ### Provisioning scope
 

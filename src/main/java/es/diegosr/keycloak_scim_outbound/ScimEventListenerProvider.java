@@ -2,8 +2,11 @@ package es.diegosr.keycloak_scim_outbound;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import es.diegosr.keycloak_scim_outbound.http.ScimClient;
 import es.diegosr.keycloak_scim_outbound.ui.ScimTargetProviderFactory;
+import es.diegosr.keycloak_scim_outbound.util.EmailSettings;
+import es.diegosr.keycloak_scim_outbound.util.GroupCreateTemplate;
 import es.diegosr.keycloak_scim_outbound.util.ScimMapper;
 
 import static es.diegosr.keycloak_scim_outbound.ui.ScimTargetProviderFactory.*;
@@ -174,7 +177,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                         try {
                             switch (op) {
                                 case CREATE -> { // user ADDED to group
-                                    boolean changed = upsertUser(client, user, scimUserName);
+                                    boolean changed = upsertUser(client, user, scimUserName, emailSettings(t));
                                     logInfo("SCIM", t.getName(), "GROUP ADD user=%s group=%s -> %s",
                                             scimUserName, groupName, changed ? "OK" : "NO-OP");
                                 }
@@ -196,7 +199,9 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 if ("true".equalsIgnoreCase(get(t, CFG_SYNC_GROUPS, "false"))
                         && isGroupAllowedForSync(t, groupName)) {
                     try {
-                        final Optional<String> scimGroupId = resolveScimGroupId(client, groupId, groupName);
+                        final Optional<String> scimGroupId = (op == OperationType.CREATE)
+                                ? resolveOrCreateScimGroup(client, t, group)
+                                : resolveScimGroupId(client, groupId, groupDisplayName(t, group));
                         if (scimGroupId.isEmpty()) {
                             logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM group not found (groupId=%s name=%s), skipping",
                                     op, groupId, groupName);
@@ -280,7 +285,9 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                                 logErr("SCIM", t.getName(), "GROUP CREATE: group not found (id=%s)", groupId);
                                 break;
                             }
-                            boolean ok = client.createGroup(ScimMapper.buildCreateGroup(groupName, groupId));
+                            final Optional<String> payload = buildCreateGroupPayload(t, group);
+                            if (payload.isEmpty()) break;
+                            boolean ok = client.createGroup(payload.get());
                             logInfo("SCIM", t.getName(), "GROUP CREATE name=%s -> %s", groupName, ok ? "OK" : "CONFLICT/NO-OP");
                         }
                         case UPDATE -> {
@@ -288,12 +295,14 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                                 logErr("SCIM", t.getName(), "GROUP UPDATE: group not found (id=%s)", groupId);
                                 break;
                             }
-                            final Optional<String> scimId = resolveScimGroupId(client, groupId, groupName);
+                            final Optional<String> scimId = resolveScimGroupId(client, groupId, groupDisplayName(t, group));
                             if (scimId.isPresent()) {
-                                boolean ok = client.patchGroup(scimId.get(), ScimMapper.buildPatchGroupDisplayName(groupName));
+                                boolean ok = client.patchGroup(scimId.get(), ScimMapper.buildPatchGroupDisplayName(groupDisplayName(t, group)));
                                 logInfo("SCIM", t.getName(), "GROUP UPDATE name=%s -> %s", groupName, ok ? "OK" : "FAILED");
                             } else {
-                                boolean ok = client.createGroup(ScimMapper.buildCreateGroup(groupName, groupId));
+                                final Optional<String> payload = buildCreateGroupPayload(t, group);
+                                if (payload.isEmpty()) break;
+                                boolean ok = client.createGroup(payload.get());
                                 logInfo("SCIM", t.getName(), "GROUP UPDATE (upsert) name=%s -> %s", groupName, ok ? "OK" : "FAILED");
                             }
                         }
@@ -402,7 +411,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
 
         try {
             boolean changed = switch (action) {
-                case "CREATE", "UPDATE" -> upsertUser(client, user, scimUserName);
+                case "CREATE", "UPDATE" -> upsertUser(client, user, scimUserName, emailSettings(t));
                 case "DELETE" -> deprovisionUser(t, client, userId, scimUserName);
                 default -> false;
             };
@@ -447,20 +456,20 @@ public class ScimEventListenerProvider implements EventListenerProvider {
      * falling back to userName for users provisioned before externalId existed.
      * The PATCH also sets externalId when missing, so legacy users get it on update.
      */
-    private boolean upsertUser(ScimClient scim, UserModel user, String scimUserName) {
+    private boolean upsertUser(ScimClient scim, UserModel user, String scimUserName, EmailSettings email) {
         if (user == null) return false;
 
         final String externalId = user.getId();
         var existingId = resolveScimId(scim, externalId, scimUserName);
         if (existingId.isEmpty()) {
-            boolean created = scim.createUser(ScimMapper.buildCreateUser(user, scimUserName));
+            boolean created = scim.createUser(ScimMapper.buildCreateUser(user, scimUserName, email));
             if (created) return true;
 
             // Creation failed (likely 409). Re-resolve and PATCH.
             existingId = resolveScimId(scim, externalId, scimUserName);
-            return existingId.map(id -> scim.patchUser(id, ScimMapper.buildPatchUser(user, externalId))).orElse(false);
+            return existingId.map(id -> scim.patchUser(id, ScimMapper.buildPatchUser(user, externalId, email))).orElse(false);
         } else {
-            return scim.patchUser(existingId.get(), ScimMapper.buildPatchUser(user, externalId));
+            return scim.patchUser(existingId.get(), ScimMapper.buildPatchUser(user, externalId, email));
         }
     }
 
@@ -512,6 +521,58 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             if (name.trim().equalsIgnoreCase(groupName)) return true;
         }
         return false;
+    }
+
+    /**
+     * Build the POST /Groups body, applying this target's Group Create Template if one is set.
+     * Returns empty (and logs) when the template cannot be filled, e.g. a referenced group
+     * attribute is missing: sending an incomplete group would only fail at the target.
+     */
+    private Optional<String> buildCreateGroupPayload(ComponentModel t, GroupModel group) {
+        final String template = get(t, CFG_GROUP_CREATE_TEMPLATE, null);
+        if (template == null || template.isBlank()) {
+            return Optional.of(ScimMapper.buildCreateGroup(groupDisplayName(t, group), group.getId()));
+        }
+        try {
+            final ObjectNode extra = GroupCreateTemplate.render(
+                    template, group.getName(), group.getId(), group::getFirstAttribute);
+            return Optional.of(ScimMapper.buildCreateGroup(groupDisplayName(t, group), group.getId(), extra));
+        } catch (GroupCreateTemplate.TemplateException e) {
+            logErr("SCIM", t.getName(), "GROUP name=%s: Group Create Template %s. Not creating the group.",
+                    group.getName(), e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * The SCIM id of a synced group, creating the group first when it is missing. A group is
+     * created on its own GROUP event, which can pass before group sync covers it (e.g. the
+     * group was created before it was added to syncGroupsFilter, or before the target
+     * existed); the first member added afterwards then creates it instead of being skipped.
+     */
+    Optional<String> resolveOrCreateScimGroup(ScimClient client, ComponentModel t, GroupModel group) {
+        Optional<String> id = resolveScimGroupId(client, group.getId(), groupDisplayName(t, group));
+        if (id.isPresent()) return id;
+        final Optional<String> payload = buildCreateGroupPayload(t, group);
+        if (payload.isEmpty()) return Optional.empty();
+        boolean created = client.createGroup(payload.get());
+        logInfo("SCIM", t.getName(), "GROUP CREATE (on first member) name=%s -> %s", group.getName(), created ? "OK" : "FAILED");
+        return created ? resolveScimGroupId(client, group.getId(), groupDisplayName(t, group)) : Optional.empty();
+    }
+
+    /**
+     * SCIM displayName of a group: the value of the group attribute named by
+     * groupDisplayNameAttribute when the target sets one and the group has a non-blank value,
+     * otherwise the Keycloak group name.
+     */
+    static String groupDisplayName(ComponentModel t, GroupModel group) {
+        if (group == null) return null;
+        final String attribute = get(t, CFG_GROUP_DISPLAY_NAME_ATTRIBUTE, null);
+        if (attribute != null && !attribute.isBlank()) {
+            final String value = group.getFirstAttribute(attribute.trim());
+            if (value != null && !value.isBlank()) return value;
+        }
+        return group.getName();
     }
 
     /** Prefer externalId lookup; fall back to displayName for groups. */
