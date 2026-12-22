@@ -191,6 +191,72 @@ class ScimEventListenerProviderSubgroupTest {
         verify(scim, never()).patchUser(anyString(), anyString());
     }
 
+    // --- effective membership of synced groups --------------------------------------------
+
+    private Map<String, String> groupSync(String filter, boolean includeSubgroups) {
+        when(scim.findUserIdByExternalId(USER_ID)).thenReturn(Optional.of("scim-alice"));
+        when(scim.findGroupIdByExternalId("g-funk")).thenReturn(Optional.of("scim-funk"));
+        when(scim.findGroupIdByExternalId("g-vorstand")).thenReturn(Optional.of("scim-vorstand"));
+        when(scim.findGroupIdByExternalId("g-jugend")).thenReturn(Optional.of("scim-jugend"));
+        when(scim.patchGroup(anyString(), anyString())).thenReturn(true);
+        when(scim.createUser(anyString())).thenReturn(true);
+        when(scim.patchUser(anyString(), anyString())).thenReturn(true);
+        return Map.of(ScimTargetProviderFactory.CFG_SYNC_GROUPS, "true",
+                ScimTargetProviderFactory.CFG_SYNC_GROUPS_FILTER, filter,
+                ScimTargetProviderFactory.CFG_SYNC_GROUPS_SUBGROUPS, String.valueOf(includeSubgroups),
+                ScimTargetProviderFactory.CFG_FILTER_GROUP_SUBGROUPS, "true");
+    }
+
+    private static String add() { return argThat(b -> b.contains("\"op\":\"add\"") && b.contains("scim-alice")); }
+    private static String remove() { return argThat(b -> b.contains("\"op\":\"remove\"") && b.contains("scim-alice")); }
+
+    @Test
+    void joiningASubgroupAlsoJoinsTheSyncedParentGroup() {
+        userGroups.add(vorstand);
+        provider(groupSync("funktionaere,vorstand", true)).onEvent(membership(OperationType.CREATE, vorstand), false);
+        verify(scim).patchGroup(eq("scim-vorstand"), add());
+        verify(scim).patchGroup(eq("scim-funk"), add());
+    }
+
+    @Test
+    void withoutTheSettingOnlyTheDirectGroupIsJoined() {
+        userGroups.add(vorstand);
+        provider(groupSync("funktionaere,vorstand", false)).onEvent(membership(OperationType.CREATE, vorstand), false);
+        verify(scim).patchGroup(eq("scim-vorstand"), add());
+        verify(scim, never()).patchGroup(eq("scim-funk"), anyString());
+    }
+
+    @Test
+    void parentsOutsideTheSyncFilterAreNotTouched() {
+        userGroups.add(vorstand);
+        provider(groupSync("vorstand", true)).onEvent(membership(OperationType.CREATE, vorstand), false);
+        verify(scim).patchGroup(eq("scim-vorstand"), add());
+        verify(scim, never()).patchGroup(eq("scim-funk"), anyString());
+    }
+
+    @Test
+    void leavingASubgroupKeepsTheParentWhileStillBelowIt() {
+        userGroups.add(jugend); // left vorstand, still in jugend (not synced itself)
+        provider(groupSync("funktionaere,vorstand", true)).onEvent(membership(OperationType.DELETE, vorstand), false);
+        verify(scim).patchGroup(eq("scim-vorstand"), remove());
+        verify(scim, never()).patchGroup(eq("scim-funk"), anyString());
+    }
+
+    @Test
+    void leavingTheLastSubgroupAlsoLeavesTheParent() {
+        userGroups.add(mitglieder); // nothing below funktionaere left
+        provider(groupSync("funktionaere,vorstand", true)).onEvent(membership(OperationType.DELETE, vorstand), false);
+        verify(scim).patchGroup(eq("scim-vorstand"), remove());
+        verify(scim).patchGroup(eq("scim-funk"), remove());
+    }
+
+    @Test
+    void leavingTheParentDirectlyKeepsItWhileInASubgroup() {
+        userGroups.add(vorstand); // removed from /funktionaere directly, still in /funktionaere/vorstand
+        provider(groupSync("funktionaere,vorstand", true)).onEvent(membership(OperationType.DELETE, funktionaere), false);
+        verify(scim, never()).patchGroup(eq("scim-funk"), anyString());
+    }
+
     // --- GROUP events for subgroups ---------------------------------------------------
 
     @Test

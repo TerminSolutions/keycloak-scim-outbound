@@ -62,6 +62,12 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
      */
     public static final String CFG_SYNC_GROUPS_FILTER = "syncGroupsFilter";
 
+    /**
+     * When true, a synced SCIM group also holds the members of the Keycloak group's subgroups
+     * (effective membership). Default false: direct members only.
+     */
+    public static final String CFG_SYNC_GROUPS_SUBGROUPS = "syncGroupsIncludeSubgroups";
+
     private static ProviderConfigProperty list(String help, String name, List<String> options, String def, boolean required) {
         ProviderConfigProperty p = new ProviderConfigProperty();
         p.setType(ProviderConfigProperty.LIST_TYPE);
@@ -103,7 +109,13 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
 
         prop(ProviderConfigProperty.STRING_TYPE, CFG_SYNC_GROUPS_FILTER,
             "Group names to sync, separated by commas (e.g. admins,developers). Leave empty to sync all groups. Only used when Sync Groups is enabled.",
-            false, "Sync Groups Filter")
+            false, "Sync Groups Filter"),
+
+        prop(ProviderConfigProperty.BOOLEAN_TYPE, CFG_SYNC_GROUPS_SUBGROUPS,
+            "A synced group also holds the members of its subgroups: joining /staff/board adds the user to the "
+            + "SCIM groups of board and of staff (if both are synced). Leaving removes the user from a group only "
+            + "if they are no longer in it or below it. Default off: direct members only.",
+            false, "Sync Groups: Include Subgroup Members")
     );
 
     @Override
@@ -243,6 +255,11 @@ public class ScimTargetProviderFactory implements UserStorageProviderFactory<Sci
         if (v == null || v.isBlank()) {
             throw new ComponentValidationException(msg);
         }
+    }
+
+    /** True if synced groups also hold the members of their subgroups. */
+    public static boolean syncGroupsIncludeSubgroups(ComponentModel m) {
+        return "true".equalsIgnoreCase(get(m, CFG_SYNC_GROUPS_SUBGROUPS, "false"));
     }
 
     /** True if the target counts subgroup members as members of the filter group. */

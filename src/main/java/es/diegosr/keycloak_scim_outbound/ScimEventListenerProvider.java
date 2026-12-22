@@ -19,6 +19,7 @@ import org.keycloak.events.admin.ResourceType;
 import org.keycloak.models.*;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -198,31 +199,22 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                     }
                 }
 
-                // B) Sync group membership in SCIM (only when syncGroups is explicitly enabled)
-                if ("true".equalsIgnoreCase(get(t, CFG_SYNC_GROUPS, "false"))
-                        && isGroupAllowedForSync(t, groupName)) {
-                    try {
-                        final Optional<String> scimGroupId = resolveScimGroupId(client, groupId, groupName);
-                        if (scimGroupId.isEmpty()) {
-                            logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM group not found (groupId=%s name=%s), skipping",
-                                    op, groupId, groupName);
-                        } else {
-                            final Optional<String> scimUserId = resolveScimId(client, userId, scimUserName);
-                            if (scimUserId.isEmpty()) {
-                                logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM user not found (userId=%s), skipping",
-                                        op, userId);
-                            } else {
-                                boolean ok = switch (op) {
-                                    case CREATE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("add", scimUserId.get()));
-                                    case DELETE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("remove", scimUserId.get()));
-                                    default -> false;
-                                };
-                                logInfo("SCIM", t.getName(), "MEMBERSHIP %s user=%s group=%s -> %s",
-                                        op, username, groupName, ok ? "OK" : "NO-OP");
-                            }
+                // B) Sync group membership in SCIM (only when syncGroups is explicitly enabled).
+                // With syncGroupsIncludeSubgroups, a synced group also holds the members of its
+                // subgroups: the change applies to the group and to every synced ancestor.
+                if ("true".equalsIgnoreCase(get(t, CFG_SYNC_GROUPS, "false"))) {
+                    final boolean effective = syncGroupsIncludeSubgroups(t);
+                    final List<GroupModel> affected = new ArrayList<>();
+                    for (GroupModel g = group; g != null; g = effective ? g.getParent() : null) {
+                        if (isGroupAllowedForSync(t, g.getName())) affected.add(g);
+                    }
+                    for (GroupModel g : affected) {
+                        if (op == OperationType.DELETE && effective && isMemberAtOrBelow(user, g)) {
+                            logInfo("SCIM", t.getName(), "MEMBERSHIP DELETE user=%s group=%s -> still in it or below, kept",
+                                    username, g.getName());
+                            continue;
                         }
-                    } catch (Exception e) {
-                        logErr("SCIM", t.getName(), "MEMBERSHIP %s group=%s ERROR: %s", op, groupName, e.getMessage());
+                        syncMembership(client, t, op, g, userId, username, scimUserName);
                     }
                 }
             }
@@ -385,6 +377,43 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             }
         }
         return extractSegmentAfter(path, "/groups/");
+    }
+
+    /** Adds or removes one user in the SCIM counterpart of one group. */
+    private void syncMembership(ScimClient client, ComponentModel t, OperationType op, GroupModel g,
+                                String userId, String username, String scimUserName) {
+        try {
+            final Optional<String> scimGroupId = resolveScimGroupId(client, g.getId(), g.getName());
+            if (scimGroupId.isEmpty()) {
+                logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM group not found (groupId=%s name=%s), skipping",
+                        op, g.getId(), g.getName());
+                return;
+            }
+            final Optional<String> scimUserId = resolveScimId(client, userId, scimUserName);
+            if (scimUserId.isEmpty()) {
+                logInfo("SCIM", t.getName(), "MEMBERSHIP %s: SCIM user not found (userId=%s), skipping", op, userId);
+                return;
+            }
+            boolean ok = switch (op) {
+                case CREATE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("add", scimUserId.get()));
+                case DELETE -> client.patchGroup(scimGroupId.get(), ScimMapper.buildGroupMemberPatch("remove", scimUserId.get()));
+                default -> false;
+            };
+            logInfo("SCIM", t.getName(), "MEMBERSHIP %s user=%s group=%s -> %s", op, username, g.getName(), ok ? "OK" : "NO-OP");
+        } catch (Exception e) {
+            logErr("SCIM", t.getName(), "MEMBERSHIP %s group=%s ERROR: %s", op, g.getName(), e.getMessage());
+        }
+    }
+
+    /** True if the user is a direct member of {@code group} or of a group below it (by id). */
+    static boolean isMemberAtOrBelow(UserModel user, GroupModel group) {
+        if (user == null) return false;
+        return user.getGroupsStream().anyMatch(g -> {
+            for (GroupModel a = g; a != null; a = a.getParent()) {
+                if (group.getId().equals(a.getId())) return true;
+            }
+            return false;
+        });
     }
 
     /** True if the group or one of its ancestors is named {@code name}. */

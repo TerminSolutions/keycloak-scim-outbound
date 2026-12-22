@@ -75,6 +75,7 @@ Once deployed:
 | **Deprovision Action**      | What to do on delete / group removal: `deactivate` (PATCH `active=false`, default) or `delete` (`DELETE /Users/{id}`) | ✅        |
 | **Sync Groups**             | Enable SCIM `/Groups` sync. When `true`, group create/rename/delete and membership changes are pushed to the SCIM target. **Disabled by default.** | ❌        |
 | **Sync Groups Filter**      | Comma-separated list of group names to sync (e.g. `admins,developers`). Leave blank to sync **all** groups. Names are validated against the realm on save. Only used when *Sync Groups* is enabled. | ❌        |
+| **Sync Groups: Include Subgroup Members** | A synced group also holds the members of its subgroups: joining `/staff/board` adds the user to the SCIM groups of `board` and of `staff` (if both are synced). Leaving removes the user from a group only if they are no longer in it or below it. Default off: direct members only. | ❌        |
 
 ---
 

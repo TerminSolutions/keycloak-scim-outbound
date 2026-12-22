@@ -120,6 +120,7 @@ class ScimEventListenerProviderFanOutTest {
         when(user.getEmail()).thenReturn("alice@example.com");
         when(user.isEnabled()).thenReturn(true);
         when(group.getName()).thenReturn("team");
+        when(group.getId()).thenReturn(GROUP_ID);
 
         ScimClient targetA = mock(ScimClient.class);
         ScimClient targetB = mock(ScimClient.class);
