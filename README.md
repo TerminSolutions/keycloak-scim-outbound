@@ -2,17 +2,17 @@
 
 Keycloak extension for outbound SCIM 2.0 user provisioning, with optional Groups and LDAP/AD integration. Configuration lives in **User Federation**, but this provider does not store/authenticate Keycloak users and does not expose inbound SCIM endpoints.
 
-Development version: **1.3.0-SNAPSHOT**. The current build targets **Keycloak 26.8.1**. Other versions and individual service implementations require validation before deployment. SCIM defines optional capabilities; this is not a claim of universal compatibility or certification. See the dated [dependency review](docs/dependency-review-2026-10-21.md) and [verification record](docs/verification.md).
+Version **2.0.0** targets **Keycloak 26.8.4**. This major update changes provisioning, storage and migration requirements. Read the [changelog](CHANGELOG.md), [upgrade instructions](#upgrading-from-earlier-releases) and [verification record](docs/verification.md) before replacing an older provider. SCIM defines optional capabilities; provider compatibility must be validated separately.
 
 ## Installation
 
-Build/test with JDK 21 or 25 and Maven 3.9.11 or newer (Maven 3.10.0 is verified). Class files intentionally target Java 17; that is not a claim that every server dependency runs on every JDK. Use a patched JVM supported by your Keycloak release. Integration uses the official Keycloak 26.8.1 image and PostgreSQL 18.6.
+Build/test with JDK 21 and Maven 3.9.11 or newer. Class files target Java 17; this does not establish server JVM compatibility. Use a patched JVM supported by your Keycloak release. Integration uses the official Keycloak 26.8.4 image and PostgreSQL 18.7.
 
 All server dependencies are `provided`, aligned through Keycloak's dependency management. Do not bundle a newer, unrelated Jackson/Hibernate version into the provider: Keycloak shares its class loader with extensions. The JAR manifest records `Implementation-Version`, `Keycloak-Version` and `Scim-Protocol-Version`; a renamed JAR filename alone does not identify its contents.
 
 1. Back up the Keycloak database and existing provider/configuration before upgrading.
 2. Build with `mvn clean package`.
-3. Install `target/keycloak-scim-outbound-<version>.jar` in `/opt/keycloak/providers/`. Remove the previous version; do not load two versions together.
+3. Install `target/keycloak-scim-outbound-2.0.0.jar` in `/opt/keycloak/providers/`. Remove the previous version; do not load two versions together.
 4. Rebuild with `/opt/keycloak/bin/kc.sh build` and restart normally.
 5. In each relevant realm, add **keycloak-scim-outbound** to **Realm settings > Events > Event listeners** and save. Configuring a target alone does not enable the realm listener. Enable admin events for administrative provisioning workflows; representations are not required.
 6. Add a **User Federation > keycloak-scim-outbound** target, save configuration, and run **Synchronize all users** for initial provisioning.
@@ -102,6 +102,10 @@ Keycloak's storage-unavailable delegates and disabled/missing federation provide
 
 ## Upgrading From Earlier Releases
 
+**From 1.0.0-SNAPSHOT:** inventory remote IDs and verify account ownership before adopting by name. Keep the original username strategy until bindings are established. Never enable adoption to resolve an unexpected deletion. A name match alone cannot authorize a removal, even with adoption enabled. Investigate `unverified_deprovision_identity` and review orphaned accounts manually.
+
+**From 1.2.x:** check that remote externalIds match their Keycloak sources. Do not assume existing group memberships were managed by the plugin. After upgrading, verify first sync against an inventory of users, groups and members before enabling scheduled syncs.
+
 These steps apply to both the original 1.0.0-SNAPSHOT and 1.2.x releases. The inspected original JAR creates users without externalId and has no durable registry, Groups support or LDAP notifier. Its existing remote accounts therefore need an ownership review and explicit legacy adoption; installing the new JAR alone does not establish those bindings. Rehearse this transition before enabling automatic retries or running full sync in production.
 
 1. Back up and rehearse migration. Stop old nodes before installing on all nodes; mixed old/new dispatch implementations are unsupported.
@@ -110,6 +114,8 @@ These steps apply to both the original 1.0.0-SNAPSHOT and 1.2.x releases. The in
 4. Opt into legacy adoption only after ownership/uniqueness review. Full sync while local users still exist establishes durable bindings and backfills externalId where supported. Turn adoption off afterward. Matching externalIds do not need adoption. With adoption disabled, legacy accounts stay pending rather than being silently claimed or duplicated.
 5. Review preexisting group members, immutable fields and optional email behavior. A nominal `200` alone is no longer considered proof of an applied write.
 6. Configure retries or manual operations, then validate create/update/disable/scope-exit/delete/restart against the real service.
+
+Invalid target configuration is logged by component ID and skipped during event processing. Correct it and run a full sync to catch up. For rollback, stop all nodes, restore the matching pre-upgrade database backup, server configuration and old provider, rebuild and restart. Reconcile any remote changes separately: restoring Keycloak does not undo SCIM writes.
 
 Keep a target's identity/endpoint stable. Changed endpoints have separate bindings and never receive old remote IDs. Prefer a new target for migration with explicit old-service cleanup. Deleting a component cascades its local registry/queue but **does not deprovision remote accounts**. Realm JSON exports do not carry these tables: use database backup/restore for state-preserving recovery. Strict legacy LDAP marker parsing remains migration-only; new code does not write these attributes or guess malformed values.
 
@@ -136,6 +142,12 @@ pwsh -NoProfile -File src/test/integration/verify-keycloak.ps1 -WithLdap
 ```
 
 This exercises read-only imported users, profile updates, LDAP-driven group scope/memberships and combined directory/SCIM outage recovery. The LDAP fixture is optional, has no published port and uses generated credentials. Its plaintext LDAP connection is confined to the disposable test network; it is not a production TLS example. These tests do not validate every LDAP/AD mapper/cache mode. Both commands remove their test containers, data and generated credentials after completion; cached images remain available for later runs.
+
+For a separate upgrade rehearsal, supply a trusted JAR built from 1.2.0 (baseline commit `6514623`). This launches both providers sequentially against the same disposable database; never point the fixture at production. Use `-Subnet` with an unused private CIDR if Docker has exhausted its automatic pool.
+
+```powershell
+pwsh -NoProfile -File src/test/integration/verify-keycloak.ps1 -SkipBuild -UpgradeFromJar /path/to/keycloak-scim-outbound-1.2.0.jar -Subnet 10.245.95.16/28
+```
 
 Protocol references: [RFC 7643](https://www.rfc-editor.org/rfc/rfc7643), [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644), [RFC 9865](https://www.rfc-editor.org/rfc/rfc9865.html).
 

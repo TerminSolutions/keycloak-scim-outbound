@@ -27,6 +27,8 @@ Liquibase installs tables during startup. No automatic reverse migration is supp
 
 ## Identity And Lookup
 
+Legacy adoption applies only to provisioning. On scope exit or deletion, a name-only result without a durable binding or the expected externalId stays pending. Review the identity and source scope; do not enable adoption as a way to delete it. Invalid target settings are isolated before event fan-out. Database failures still abort the transaction.
+
 - Established remote IDs are read directly; schema, exact ID and compatible externalId are checked before writes and on verification reads.
 - Generic initial lookup uses Keycloak ID as externalId, then name only on confirmed absence or explicit invalidFilter. Passbolt starts with name because its externalId filter is unsupported.
 - Results are validated locally. All pages are exhausted before accepting uniqueness. Duplicate IDs, changing/incomplete totals, malformed JSON/UTF-8 and cursor loops are errors, not absence.
@@ -55,7 +57,7 @@ There is deliberately no automatic/unauthenticated reset endpoint. Inconclusive 
 
 Disable uses a separate active PATCH before optional profile changes, so profile/email errors do not prevent it. Source removal/scope exit uses configured deactivate/delete. Already absent resources finish only on confirmed absence. DELETE is followed by GET to verify absence; a favorable status alone cannot erase a still-existing account or its binding. Active/profile/member writes are also verified; ignored writes stay pending. Attribute and subattribute mutability is respected, including initialization versus changing assigned immutable values. An assigned immutable complex name cannot gain new subfields. Immutable fields are intentionally preserved, not presented as target email migrations.
 
-Groups wait for all enabled in-scope user bindings before membership changes. Only plugin additions are managed. Intent is checkpointed before PATCH; ownership is released after confirmed removal. This preserves state through interrupted batches and preserves untracked members. Old releases did not persist ownership, so safe automatic reconstruction/adoption is impossible.
+Groups wait for all enabled in-scope user bindings before membership changes. The worker journals each addition immediately before its PATCH, never the unsent tail. A definitive client rejection releases new intent; an unknown outcome is retained for recovery. A fresh complete read releases confirmed removals before counting the next batch. These checks cannot identify an external administrator making the same change during an uncertain write. Old releases did not persist ownership, so safe automatic reconstruction is impossible.
 
 Membership verification requires a complete readable members list, not a hidden attribute or a vendor-paginated subset. Vendor extensions for multivalued-attribute pagination are unsupported. Unreadable schema metadata leaves work pending without discarding tracked ownership. An already inactive user can complete deprovisioning without unnecessary schema discovery.
 
@@ -65,7 +67,7 @@ Group batches have at most 100 writes and a 60-second loop budget; preceding rea
 
 Full sync enumerates initial users/selected groups, empty groups and registry history. Scoped/changed sync visits scope/history/pending work. Enumeration failures roll back intents and never prune from partial desired lists. Stable Filter Group IDs prevent same-name rebinding. Scoped refreshes cannot downgrade a queued full sync.
 
-Keycloak 26.8.1 syncs mappers in an outer transaction before importing users in their own transactions; group mappers can use completed inner transactions. Observer reads are deferred until commit. Imports enqueue another group revisit because mapper-wide notifications precede those imports. Read-only LDAP users are not modified with legacy attributes. Old marker parsing is strict and migration-only.
+Keycloak 26.8.4 syncs mappers before importing users in their own transactions. The observer defers the directory sweep by three seconds and extends that deadline on group-enabled imports. A one-shot wake after commit does not require the periodic retry timer. Per-user refreshes remain independent. This reduces competing imports, not a distributed lock: long pauses, a restart or concurrent manual work may require retries. Read-only users receive no legacy attributes. Old marker parsing is strict and migration-only.
 
 LDAP observer and retry timer are independently optional. The timer only drains work. Keycloak must expose current directory state through its configured mode/cache/deletion policy. Invisible LDAP changes cannot be guessed. Callback/unit tests back these boundaries; real mapper-mode and cluster validation remains an acceptance gate.
 
@@ -79,4 +81,4 @@ The retry option is `background-retries`. Avoid the earlier draft name `backgrou
 - [RFC 7644](https://www.rfc-editor.org/rfc/rfc7644)
 - [RFC 9865](https://www.rfc-editor.org/rfc/rfc9865.html)
 - [Keycloak development guide](https://www.keycloak.org/docs/latest/server_development/index.html)
-- [Keycloak 26.8.1 LDAP ordering](https://github.com/keycloak/keycloak/blob/26.8.1/federation/ldap/src/main/java/org/keycloak/storage/ldap/LDAPStorageProviderFactory.java)
+- [Keycloak 26.8.4 LDAP ordering](https://github.com/keycloak/keycloak/blob/26.8.4/federation/ldap/src/main/java/org/keycloak/storage/ldap/LDAPStorageProviderFactory.java)
