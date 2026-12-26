@@ -1,7 +1,12 @@
 package es.diegosr.keycloak_scim_outbound.sync;
 
 import es.diegosr.keycloak_scim_outbound.http.ScimClient;
+import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
+import org.keycloak.models.RealmModel;
+import org.keycloak.storage.UserStorageProviderModel;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 import static es.diegosr.keycloak_scim_outbound.ui.ScimTargetProviderFactory.*;
 
@@ -9,6 +14,22 @@ public record TargetSettings(String id, String endpoint, String token, String pr
         boolean adoptExisting, boolean discoverSchema, boolean syncEmail, boolean groups, boolean allowHttp,
         String filterGroup, String filterGroupId, String groupsFilter, String userNameStrategy,
         String userNameAttribute, String deprovision, String paginationMode) {
+    private static final Logger LOG = Logger.getLogger(TargetSettings.class);
+
+    public static List<ComponentModel> enabledTargets(RealmModel realm) {
+        return realm.getComponentsStream().filter(c -> ID.equals(c.getProviderId()))
+                .filter(c -> {
+                    try {
+                        if (!new UserStorageProviderModel(c).isEnabled()) return false;
+                        from(c);
+                        return true;
+                    } catch (IllegalArgumentException ex) {
+                        LOG.errorf("SCIM invalid configuration; skipping target=%s", c.getId());
+                        return false;
+                    }
+                }).sorted(Comparator.comparing(ComponentModel::getId)).toList();
+    }
+
     public static TargetSettings from(ComponentModel model) {
         boolean http = bool(model, "allowLoopbackHttp", false);
         String endpoint = ScimClient.validateBaseUrl(get(model, CFG_BASE_URL, ""), http).toString();

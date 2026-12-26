@@ -30,6 +30,13 @@ class ScimEventListenerProviderTest {
         AdminEvent event = new AdminEvent(); event.setRealmId("realm"); event.setResourceType(type);
         event.setOperationType(operation); event.setResourcePath(path); return event;
     }
+    @Test void invalidLegacyEndpointDoesNotBlockAnotherTarget() {
+        targets.a.getConfig().putSingle("baseUrl", "http://insecure.example");
+        listener.onEvent(event(ResourceType.USER, OperationType.UPDATE, "users/user"), false);
+        verify(queue).user(realm, targets.b, "user", false);
+        verify(queue).affectedGroups(realm, targets.b, "user");
+        verifyNoMoreInteractions(queue);
+    }
     @Test void userEventFansOutAndDoesNotDropASecondChangedProfile() {
         var e = event(ResourceType.USER, OperationType.UPDATE, "users/user");
         listener.onEvent(e, false); listener.onEvent(e, false);

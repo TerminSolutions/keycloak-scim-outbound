@@ -31,7 +31,7 @@ public class ScimProvisioner {
         }
         if (target.lookupMode().equals("externalId")) {
             ScimResult result = client.lookup(work.type(), "externalId", work.sourceId());
-            if (result.found()) return owned(result, work.sourceId(), false, work.type());
+            if (result.found()) return unboundMatch(result, work);
             if (result.outcome() != NOT_FOUND && result.outcome() != UNSUPPORTED_FILTER) return result;
         }
         String fallback = work.lastName() != null ? work.lastName() : name;
@@ -40,7 +40,17 @@ public class ScimProvisioner {
         }
         ScimResult result = work.type().equals("Groups") ? client.lookupGroupByName(fallback, work.sourceId())
                 : client.lookup("Users", "userName", fallback);
-        return result.found() ? owned(result, work.sourceId(), false, work.type()) : result;
+        return result.found() ? unboundMatch(result, work) : result;
+    }
+
+    private ScimResult unboundMatch(ScimResult result, Work work) {
+        ScimResult match = owned(result, work.sourceId(), false, work.type());
+        // A name match may bootstrap an in-scope account, never authorize a removal.
+        if (match.found() && work.deprovision()
+                && !work.sourceId().equals(string(match.resource(), "externalId"))) {
+            return ScimResult.error("unverified_deprovision_identity");
+        }
+        return match;
     }
 
     private ScimResult owned(ScimResult result, String expected, boolean bound, String type) {
@@ -179,6 +189,10 @@ public class ScimProvisioner {
                 }
                 Set<String> actual = memberIds(field(remote, "members"));
                 Set<String> managed = memberIdsFromState(work.members());
+                // A fresh GET confirms removals from interrupted or bounded batches.
+                // Do not spend the next batch's write budget on those same IDs again.
+                managed.retainAll(actual);
+                members = write(managed);
                 Set<String> remove = new LinkedHashSet<>(managed); remove.removeAll(desiredMembers);
                 Set<String> add = new LinkedHashSet<>(desiredMembers); add.removeAll(actual);
                 if ((!remove.isEmpty() || !add.isEmpty()) && !rules.writable("members", true)) {
@@ -187,24 +201,28 @@ public class ScimProvisioner {
                 if (!add.isEmpty() && !rules.writable("members.value", false)) {
                     return failure(ScimResult.error("member_id_not_writable"), work, id, name, members, attemptedCreate, true);
                 }
-                // Journal intended ownership before the first PATCH. A crash cannot turn our
-                // successful remote addition into an untracked/preexisting membership.
-                managed.addAll(add);
-                members = write(managed);
-                checkpoint.accept(new Checkpoint(id, name, members));
                 int writes = 0;
                 long deadline = System.nanoTime() + java.time.Duration.ofSeconds(60).toNanos();
                 for (String member : remove) {
                     if (writes++ >= 100 || System.nanoTime() > deadline) return progress(id, name, managed);
-                    if (actual.contains(member)) {
-                        ScimResult result = client.patch("Groups", id, ScimMapper.buildGroupMemberPatch("remove", member));
-                        if (!result.found()) return failure(result, work, id, name, write(managed), attemptedCreate, true);
-                    }
+                    ScimResult result = client.patch("Groups", id, ScimMapper.buildGroupMemberPatch("remove", member));
+                    if (!result.found()) return failure(result, work, id, name, members, attemptedCreate, true);
                 }
                 for (String member : add) {
                     if (writes++ >= 100 || System.nanoTime() > deadline) return progress(id, name, managed);
+                    // Retain uncertain writes across a crash, but never claim the unsent tail.
+                    boolean newIntent = managed.add(member);
+                    members = write(managed);
+                    checkpoint.accept(new Checkpoint(id, name, members));
                     ScimResult result = client.patch("Groups", id, ScimMapper.buildGroupMemberPatch("add", member));
-                    if (!result.found()) return failure(result, work, id, name, write(managed), attemptedCreate, true);
+                    if (!result.found()) {
+                        if (newIntent && result.status() >= 400 && result.status() < 500 && result.status() != 408) {
+                            managed.remove(member);
+                            members = write(managed);
+                            checkpoint.accept(new Checkpoint(id, name, members));
+                        }
+                        return failure(result, work, id, name, members, attemptedCreate, true);
+                    }
                 }
                 if (!remove.isEmpty() || !add.isEmpty()) {
                     ScimResult verification = checkedGet("Groups", id, work.sourceId());

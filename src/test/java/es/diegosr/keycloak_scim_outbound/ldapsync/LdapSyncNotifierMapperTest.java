@@ -14,9 +14,22 @@ class LdapSyncNotifierMapperTest {
         try (var construction = mockConstruction(es.diegosr.keycloak_scim_outbound.sync.ScimQueue.class)) {
             new LdapSyncNotifierMapper(session, null).onImportUserFromLDAP(null, user, realm, true);
             var queue = construction.constructed().get(0);
-            verify(queue).refreshUser(realm, target, "source"); verify(queue).reconcile(realm, target);
+            verify(queue).refreshUser(realm, target, "source"); verify(queue).directoryRefresh(realm, target);
         }
         verify(user).getId(); verifyNoMoreInteractions(user);
+    }
+    @Test void directorySweepDefersReadsAndSkipsInvalidTargets() {
+        var session = mock(KeycloakSession.class);
+        var realm = mock(RealmModel.class);
+        var bad = es.diegosr.keycloak_scim_outbound.TestSupport.component("a", java.util.Map.of("token", ""));
+        var good = es.diegosr.keycloak_scim_outbound.TestSupport.component("b", java.util.Map.of());
+        when(realm.getComponentsStream()).thenReturn(java.util.stream.Stream.of(bad, good));
+        try (var construction = mockConstruction(es.diegosr.keycloak_scim_outbound.sync.ScimQueue.class)) {
+            new LdapSyncNotifierMapper(session, null).syncDataFromFederationProviderToKeycloak(realm);
+            var queue = construction.constructed().get(0);
+            verify(queue).directoryRefresh(realm, good);
+            verifyNoMoreInteractions(queue);
+        }
     }
     @Test void processingDoesNotRequeueReadOnlyLdapDelegates() {
         KeycloakSession session = mock(KeycloakSession.class);

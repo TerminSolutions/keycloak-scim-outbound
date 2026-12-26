@@ -65,6 +65,17 @@ class ScimProvisionerTest {
         assertFalse(run(provisioner(Map.of()), work("Users", false, null, false)).done());
         verify(client, never()).create(anyString(), anyString());
     }
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(strings = {"delete", "deactivate"})
+    void adoptionNeverAuthorizesNameOnlyRemoval(String mode) {
+        when(client.lookup("Users", "userName", "alice")).thenReturn(ScimResult.found(remote(null)));
+        var p = provisioner(Map.of("profile", "passbolt", "deprovisionAction", mode, "adoptExisting", "true"));
+        var result = run(p, work("Users", true, null, false));
+        assertFalse(result.done());
+        assertEquals("unverified_deprovision_identity", result.reason());
+        assertNull(result.remoteId());
+        verify(client, never()).delete(anyString(), anyString());
+        verify(client, never()).patch(anyString(), anyString(), anyString());
+    }
     @Test void confirmedAbsenceIsTheOnlyNoWriteSuccessfulDeprovision() {
         when(client.lookup("Users", "externalId", "source")).thenReturn(ScimResult.absent());
         when(client.lookup("Users", "userName", "alice")).thenReturn(ScimResult.absent());

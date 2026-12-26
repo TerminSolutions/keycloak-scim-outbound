@@ -41,9 +41,8 @@ public final class ScimWorker {
     public void close() { closed = true; }
     private void runAll() {
         List<String> targets = KeycloakModelUtils.runJobInTransactionWithResult(factory, session ->
-                session.realms().getRealmsStream().flatMap(realm -> realm.getComponentsStream())
-                        .filter(c -> ScimTargetProviderFactory.ID.equals(c.getProviderId()))
-                        .filter(c -> new org.keycloak.storage.UserStorageProviderModel(c).isEnabled()).map(c -> c.getId()).toList());
+                session.realms().getRealmsStream().flatMap(realm -> TargetSettings.enabledTargets(realm).stream())
+                        .map(c -> c.getId()).toList());
         for (String target : targets) {
             if (closed || Thread.currentThread().isInterrupted()) return;
             runTarget(factory, target, 100);

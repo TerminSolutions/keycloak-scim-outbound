@@ -10,6 +10,22 @@ import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ScimQueueTransactionTest {
+    @Test void directorySweepIsNotEligibleDuringImportAndNeverReadsUsers() {
+        var session = mock(KeycloakSession.class);
+        var transactions = mock(KeycloakTransactionManager.class);
+        var realm = mock(RealmModel.class);
+        var store = mock(ScimStore.class);
+        var row = new es.diegosr.keycloak_scim_outbound.state.ScimResourceEntity();
+        when(session.getTransactionManager()).thenReturn(transactions);
+        when(realm.getId()).thenReturn("realm");
+        when(store.find(any(), eq("Reconcile"), eq("scope"))).thenReturn(row);
+        long start = System.currentTimeMillis();
+        new ScimQueue(session, store).directoryRefresh(realm, component("target", Map.of()));
+        assertTrue(row.nextAttempt >= start + 3000);
+        verify(store).enqueue(eq("realm"), any(), eq("Reconcile"), eq("scope"), anyString(), eq(false), eq(true));
+        verify(session, never()).users();
+        verify(transactions).enlistAfterCompletion(any());
+    }
     @Test void missingMappedNameDoesNotPreventRecordingADisable() {
         KeycloakSession session = mock(KeycloakSession.class); RealmModel realm = mock(RealmModel.class);
         ScimStore store = mock(ScimStore.class); UserProvider users = mock(UserProvider.class); UserModel user = mock(UserModel.class);

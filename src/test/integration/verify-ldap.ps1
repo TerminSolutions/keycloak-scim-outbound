@@ -1,6 +1,6 @@
 # Dot-sourced by verify-keycloak.ps1 only, inside its isolated environment and cleanup boundary.
 function Invoke-LdapChange([string]$Change) {
-    $output = $Change.Replace("`r`n", "`n") | & docker.exe exec -i $ldap ldapmodify -x -H ldap://127.0.0.1 -D 'cn=admin,dc=example,dc=test' -y /run/secrets/ldap 2>&1
+    $output = $Change.Replace("`r`n", "`n") | & docker exec -i $ldap ldapmodify -x -H ldap://127.0.0.1 -D 'cn=admin,dc=example,dc=test' -y /run/secrets/ldap 2>&1
     if ($LASTEXITCODE -ne 0) { throw "LDAP fixture modification failed: $output" }
 }
 function Sync-Ldap {

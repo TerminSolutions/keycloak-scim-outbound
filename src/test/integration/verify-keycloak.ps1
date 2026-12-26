@@ -1,4 +1,6 @@
-param([switch]$SkipBuild, [switch]$WithLdap)
+param([switch]$SkipBuild, [switch]$WithLdap,
+    [ValidatePattern('^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$')][string]$Subnet,
+    [string]$UpgradeFromJar)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 $id = [guid]::NewGuid().ToString('N').Substring(0, 12)
@@ -9,13 +11,14 @@ $pg = "$prefix-pg"
 $kc = "$prefix-kc"
 $mock = "$prefix-mock"
 $ldap = "$prefix-ldap"
+$ldapImage = $null
 $realm = 'scim-review'
 $adminPassword = [guid]::NewGuid().ToString('N')
 $dbPassword = [guid]::NewGuid().ToString('N')
 $ldapPassword = [guid]::NewGuid().ToString('N')
 function Invoke-Docker {
     $Arguments = $args
-    $output = & docker.exe @Arguments 2>&1
+    $output = & docker @Arguments 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Docker failed: $($Arguments[0]): $output" }
     return $output
 }
@@ -62,8 +65,8 @@ try {
     $pom = [xml](Get-Content -LiteralPath (Join-Path $root 'pom.xml') -Raw)
     $keycloakVersion = $pom.project.properties.'keycloak.version'
     $keycloakImage = "quay.io/keycloak/keycloak:$keycloakVersion"
-    $postgresImage = 'postgres:18.6-trixie'
-    $scimImage = 'node:26.12.1-alpine3.24'
+    $postgresImage = 'postgres:18.7-trixie'
+    $scimImage = 'node:26.15.1-alpine3.25'
     $jar = Join-Path $root "target/$($pom.project.artifactId)-$($pom.project.version).jar"
     if (-not (Test-Path -LiteralPath $jar)) { throw 'The exact project-version JAR has not been built' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -82,9 +85,10 @@ try {
     [IO.File]::WriteAllText((Join-Path $work 'admin'), $adminPassword)
     [IO.File]::WriteAllText((Join-Path $work 'database'), $dbPassword)
     $start = 'set -e; export KC_BOOTSTRAP_ADMIN_PASSWORD="$(cat /run/secrets/admin)"; export KC_DB_PASSWORD="$(cat /run/secrets/database)"; /opt/keycloak/bin/kc.sh build --db=postgres; exec /opt/keycloak/bin/kc.sh start --optimized --http-enabled=true --hostname-strict=false --db-url=jdbc:postgresql://' + $pg + ':5432/keycloak --db-username=keycloak --bootstrap-admin-username=review-admin --spi-events-listener--keycloak-scim-outbound--background-retries=true --spi-events-listener--keycloak-scim-outbound--background-interval-seconds=10'
-    Invoke-Docker network create $network | Out-Null
+    if ($Subnet) { Invoke-Docker network create --subnet $Subnet $network | Out-Null }
+    else { Invoke-Docker network create $network | Out-Null }
     if ($WithLdap) {
-        $ldapImage = 'scim-review-openldap:alpine3.24'
+        $ldapImage = "$prefix-openldap:alpine3.25"
         Invoke-Docker build --pull -t $ldapImage (Join-Path $PSScriptRoot 'ldap') | Out-Null
         [IO.File]::WriteAllText((Join-Path $work 'ldap'), $ldapPassword)
         Invoke-Docker run -d --name $ldap --network $network --mount "type=bind,src=$work/ldap,dst=/run/secrets/ldap,readonly" $ldapImage | Out-Null
@@ -94,12 +98,40 @@ try {
     Wait-Until { & docker exec $pg pg_isready -U keycloak -d keycloak 2>&1 | Out-Null; $LASTEXITCODE -eq 0 } 'PostgreSQL ready'
     # Keep the network namespace and port mappings stable when Keycloak restarts.
     Invoke-Docker run -d --pull always --name $mock --network $network -p '127.0.0.1::8080' -p '127.0.0.1::8090' --mount "type=bind,src=$PSScriptRoot/scim-server.mjs,dst=/app/scim-server.mjs,readonly" $scimImage node /app/scim-server.mjs | Out-Null
-    Invoke-Docker run -d --pull always --name $kc --network "container:$mock" --mount "type=bind,src=$jar,dst=/opt/keycloak/providers/scim.jar,readonly" --mount "type=bind,src=$work/admin,dst=/run/secrets/admin,readonly" --mount "type=bind,src=$work/database,dst=/run/secrets/database,readonly" --entrypoint /bin/bash $keycloakImage -c $start | Out-Null
     $port = (Invoke-Docker port $mock 8080/tcp).ToString().Split(':')[-1]
     $scimPort = (Invoke-Docker port $mock 8090/tcp).ToString().Split(':')[-1]
     $base = "http://127.0.0.1:$port"; $scim = "http://127.0.0.1:$scimPort"
-    Wait-Until { (Invoke-WebRequest "$base/realms/master" -SkipHttpErrorCheck).StatusCode -eq 200 } 'Keycloak ready' 240 $kc
-    Refresh-AdminToken -Force
+    function Start-Server([string]$Plugin) {
+        Invoke-Docker run -d --pull always --name $kc --network "container:$mock" --mount "type=bind,src=$Plugin,dst=/opt/keycloak/providers/scim.jar,readonly" --mount "type=bind,src=$work/admin,dst=/run/secrets/admin,readonly" --mount "type=bind,src=$work/database,dst=/run/secrets/database,readonly" --entrypoint /bin/bash $keycloakImage -c $start | Out-Null
+        Wait-Until { (Invoke-WebRequest "$base/realms/master" -SkipHttpErrorCheck).StatusCode -eq 200 } 'Keycloak ready' 240 $kc
+        Refresh-AdminToken -Force
+    }
+    if ($UpgradeFromJar) {
+        if ($WithLdap) { throw 'Run migration and LDAP in separate fixtures' }
+        Start-Server (Resolve-Path -LiteralPath $UpgradeFromJar).Path
+        Invoke-RestMethod -Method Post "$base/admin/realms" -Headers $headers -ContentType 'application/json' -Body '{"realm":"scim-review","enabled":true,"eventsListeners":["keycloak-scim-outbound"]}' | Out-Null
+        $realmId = (Admin GET '').id
+        Admin POST 'components' @{ name = 'previous'; providerId = 'keycloak-scim-outbound'; providerType = 'org.keycloak.storage.UserStorageProvider';
+            parentId = $realmId; config = @{ baseUrl = @('http://127.0.0.1:8090/generic'); token = @('test-token'); userNameStrategy = @('email') } } | Out-Null
+        $previous = (Admin GET 'components').Where({ $_.name -eq 'previous' })[0].id
+        $source = Add-User 'previous' 'previous@example.com'
+        Wait-Until { (Users 'generic').Where({ $_.externalId -eq $source }).Count -eq 1 } 'old plugin creates user'
+        $original = (Users 'generic')[0].id
+        Invoke-Docker stop $kc | Out-Null
+        Invoke-Docker rm -v $kc | Out-Null
+        Start-Server $jar
+        $config = Admin GET "components/$previous"
+        $config.config | Add-Member -NotePropertyName allowLoopbackHttp -NotePropertyValue @('true') -Force
+        Admin PUT "components/$previous" $config | Out-Null
+        Admin POST "user-storage/$previous/sync?action=triggerFullSync" | Out-Null
+        Wait-Until { (Invoke-Docker exec $pg psql -U keycloak -d keycloak -Atc "select count(*) from SCIM_OUTBOUND_RESOURCE where target_id='$previous' and source_id='$source' and remote_id='$original' and not pending").ToString().Trim() -eq '1' } 'existing identity bound on migration'
+        Admin DELETE "users/$source" | Out-Null
+        Wait-Until { (Users 'generic').Where({ $_.id -eq $original -and !$_.active }).Count -eq 1 } 'migrated identity deactivation'
+        Assert (@((State).operations.Where({ $_.method -eq 'POST' })).Count -eq 1) 'no duplicate POST after migration'
+        Write-Output 'PASS: existing realm, component, PostgreSQL and remote identity preserved across plugin upgrade.'
+        return
+    }
+    Start-Server $jar
     Invoke-RestMethod -Method Post "$base/admin/realms" -Headers $headers -ContentType 'application/json' -Body '{"realm":"scim-review","enabled":true,"eventsListeners":["keycloak-scim-outbound"],"adminEventsEnabled":true,"adminEventsDetailsEnabled":false}' | Out-Null
     $target = New-Target 'passbolt' $false
     $user = Add-User 'alice' 'alice@example.com'
@@ -196,7 +228,21 @@ try {
     Admin PUT "components/$target" $config | Out-Null
     Admin POST "user-storage/$target/sync?action=triggerFullSync" | Out-Null
     Wait-Until { (Users 'passbolt').Where({ $_.id -eq $legacyRemote.id })[0].externalId -eq $legacy } 'explicit legacy adoption backfills identity and keeps remote id'
+    $config = Admin GET "components/$target"
+    $config.config | Add-Member -NotePropertyName filterGroup -NotePropertyValue @('/scope') -Force
+    Admin PUT "components/$target" $config | Out-Null
+    $unowned = Invoke-RestMethod -Method Post "$scim/passbolt/Users" -Headers @{ Authorization = 'Bearer test-token' } -ContentType 'application/scim+json' -Body ($legacyBody.Replace('legacy@example.com','unowned@example.com'))
+    $outside = Add-User 'unowned' 'unowned@example.com'
+    Wait-Until { (Invoke-Docker exec $pg psql -U keycloak -d keycloak -Atc "select count(*) from SCIM_OUTBOUND_RESOURCE where target_id='$target' and source_id='$outside' and pending and remote_id is null and last_error='unverified_deprovision_identity'").ToString().Trim() -eq '1' } 'unowned deletion refused'
+    Assert ((Users 'passbolt').Where({ $_.id -eq $unowned.id -and $_.active }).Count -eq 1) 'adoption cannot authorize out-of-scope deletion'
+    Assert (@((State).operations.Where({ $_.id -eq $unowned.id })).Count -eq 0) 'no writes to unowned identity'
+    Admin PUT "users/$outside/groups/$replacementScope" | Out-Null
+    Wait-Until { (Users 'passbolt').Where({ $_.id -eq $unowned.id -and $_.externalId -eq $outside }).Count -eq 1 } 'adoption after actual scope entry'
     if ($WithLdap) { . (Join-Path $PSScriptRoot 'verify-ldap.ps1') }
+    if ($WithLdap) {
+        $collisions = & docker logs $kc 2>&1 | Select-String 'Duplicated user importing from LDAP'
+        Assert (-not $collisions) 'no competing LDAP user imports during sync'
+    }
     Write-Output ("PASS: Keycloak $keycloakVersion optimized build/start + PostgreSQL: migration, identity/retry/restart, unknown POST/source rename recovery, Passbolt profile, initial/widened full sync, same-name groups/owned memberships, scope reentry/deletion/recreation, deactivate/delete, explicit legacy adoption, core schema metadata.")
     foreach ($image in @($keycloakImage, $postgresImage, $scimImage)) { Invoke-Docker image inspect $image --format '{{index .RepoDigests 0}}' | Write-Output }
     Invoke-Docker exec $kc java -version | Write-Output
@@ -211,8 +257,10 @@ try {
     if ($WithLdap) { & docker logs $ldap 2>&1 | Select-Object -Last 30 | Write-Output }
     throw
 } finally {
-    foreach ($container in @($kc, $mock, $pg, $ldap)) { & docker rm -f -v $container 2>&1 | Out-Null }
+    foreach ($container in @($kc, $mock, $pg)) { & docker rm -f -v $container 2>&1 | Out-Null }
+    if ($WithLdap) { & docker rm -f -v $ldap 2>&1 | Out-Null }
     & docker network rm $network 2>&1 | Out-Null
+    if ($ldapImage) { & docker image rm $ldapImage 2>&1 | Out-Null }
     if (Test-Path -LiteralPath $work) {
         $resolved = (Resolve-Path -LiteralPath $work).Path
         if (-not $resolved.StartsWith((Join-Path $root 'target') + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw 'Unsafe cleanup path' }

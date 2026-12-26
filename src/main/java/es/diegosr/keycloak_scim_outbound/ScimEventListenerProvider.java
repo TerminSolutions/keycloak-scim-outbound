@@ -1,12 +1,11 @@
 package es.diegosr.keycloak_scim_outbound;
 
 import es.diegosr.keycloak_scim_outbound.sync.ScimQueue;
-import es.diegosr.keycloak_scim_outbound.ui.ScimTargetProviderFactory;
+import static es.diegosr.keycloak_scim_outbound.sync.TargetSettings.enabledTargets;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.events.*;
 import org.keycloak.events.admin.*;
 import org.keycloak.models.*;
-import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -25,7 +24,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
         RealmModel realm = session.realms().getRealm(event.getRealmId());
         if (realm == null) return;
         ScimQueue queue = queues.apply(session);
-        for (ComponentModel target : targets(realm)) {
+        for (ComponentModel target : enabledTargets(realm)) {
             queue.user(realm, target, event.getUserId(), event.getType() == EventType.DELETE_ACCOUNT);
             queue.affectedGroups(realm, target, event.getUserId());
         }
@@ -59,13 +58,13 @@ public class ScimEventListenerProvider implements EventListenerProvider {
         if (group != null && group.isBlank()) group = null;
         if (event.getResourceType() == ResourceType.USER && user != null) {
             ScimQueue queue = queues.apply(session);
-            for (ComponentModel target : targets(realm)) {
+            for (ComponentModel target : enabledTargets(realm)) {
                 queue.user(realm, target, user, event.getOperationType() == OperationType.DELETE);
                 queue.affectedGroups(realm, target, user);
             }
         } else if (event.getResourceType() == ResourceType.GROUP_MEMBERSHIP && user != null && group != null) {
             ScimQueue queue = queues.apply(session);
-            for (ComponentModel target : targets(realm)) {
+            for (ComponentModel target : enabledTargets(realm)) {
                 queue.refreshUser(realm, target, user);
                 queue.group(realm, target, group, false);
                 // Scope entry/exit can affect this user's membership in other managed groups too.
@@ -73,16 +72,11 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             }
         } else if (event.getResourceType() == ResourceType.GROUP && group != null) {
             ScimQueue queue = queues.apply(session);
-            for (ComponentModel target : targets(realm)) {
+            for (ComponentModel target : enabledTargets(realm)) {
                 queue.group(realm, target, group, event.getOperationType() == OperationType.DELETE);
                 queue.reconcile(realm, target);
             }
         }
-    }
-    private static List<ComponentModel> targets(RealmModel realm) {
-        return realm.getComponentsStream().filter(c -> ScimTargetProviderFactory.ID.equals(c.getProviderId()))
-                .filter(c -> new org.keycloak.storage.UserStorageProviderModel(c).isEnabled())
-                .sorted(java.util.Comparator.comparing(ComponentModel::getId)).toList();
     }
     static String segment(String path, String key) {
         if (path == null) return null;

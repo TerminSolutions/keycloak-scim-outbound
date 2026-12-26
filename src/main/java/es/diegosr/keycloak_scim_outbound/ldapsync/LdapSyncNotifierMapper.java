@@ -1,7 +1,7 @@
 package es.diegosr.keycloak_scim_outbound.ldapsync;
 
 import es.diegosr.keycloak_scim_outbound.sync.ScimQueue;
-import es.diegosr.keycloak_scim_outbound.ui.ScimTargetProviderFactory;
+import es.diegosr.keycloak_scim_outbound.sync.TargetSettings;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.*;
 import org.keycloak.storage.ldap.LDAPStorageProvider;
@@ -20,22 +20,15 @@ public class LdapSyncNotifierMapper implements LDAPStorageMapper {
     @Override public void onImportUserFromLDAP(LDAPObject ldap, UserModel user, RealmModel realm, boolean create) {
         if (Boolean.TRUE.equals(session.getAttribute(ScimQueue.PROCESSING))) return;
         ScimQueue queue = new ScimQueue(session);
-        realm.getComponentsStream().filter(c -> ScimTargetProviderFactory.ID.equals(c.getProviderId()))
-                .filter(c -> new org.keycloak.storage.UserStorageProviderModel(c).isEnabled())
-                .sorted(java.util.Comparator.comparing(ComponentModel::getId))
-                .forEach(c -> {
-                    queue.refreshUser(realm, c, user.getId());
-                    // The mapper-wide sync precedes user imports; revisit Groups after each
-                    // committed import batch without reading unfinished LDAP mappings here.
-                    if (es.diegosr.keycloak_scim_outbound.sync.TargetSettings.from(c).groups()) queue.reconcile(realm, c);
-                });
+        for (ComponentModel target : TargetSettings.enabledTargets(realm)) {
+            queue.refreshUser(realm, target, user.getId());
+            if (TargetSettings.from(target).groups()) queue.directoryRefresh(realm, target);
+        }
     }
     @Override public SynchronizationResult syncDataFromFederationProviderToKeycloak(RealmModel realm) {
         if (Boolean.TRUE.equals(session.getAttribute(ScimQueue.PROCESSING))) return SynchronizationResult.empty();
         ScimQueue queue = new ScimQueue(session);
-        realm.getComponentsStream().filter(c -> ScimTargetProviderFactory.ID.equals(c.getProviderId()))
-                .filter(c -> new org.keycloak.storage.UserStorageProviderModel(c).isEnabled())
-                .sorted(java.util.Comparator.comparing(ComponentModel::getId)).forEach(c -> queue.reconcile(realm, c));
+        TargetSettings.enabledTargets(realm).forEach(c -> queue.directoryRefresh(realm, c));
         // This counts neither remote successes nor failures: only the separate SCIM sync does so.
         return SynchronizationResult.empty();
     }

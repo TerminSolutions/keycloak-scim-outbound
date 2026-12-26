@@ -4,11 +4,11 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>es.diegosr</groupId>
   <artifactId>keycloak-scim-outbound</artifactId>
-  <version>1.3.0-SNAPSHOT</version>
+  <version>2.0.0</version>
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <keycloak.version>26.8.1</keycloak.version>
+    <keycloak.version>26.8.4</keycloak.version>
   </properties>
 
   <dependencyManagement>
@@ -34,7 +34,7 @@
     <dependency>
       <groupId>com.h2database</groupId>
       <artifactId>h2</artifactId>
-      <version>2.5.252</version>
+      <version>2.6.260</version>
       <scope>test</scope>
     </dependency>
     <!-- Necesarias para compilar el Event Listener y acceder a modelos -->
@@ -84,7 +84,7 @@
     <dependency>
       <groupId>org.mockito</groupId>
       <artifactId>mockito-core</artifactId>
-      <version>5.24.0</version>
+      <version>5.25.0</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -135,7 +135,7 @@
       </plugin>
       <plugin>
         <artifactId>maven-surefire-plugin</artifactId>
-        <version>3.6.0</version>
+        <version>3.7.0</version>
         <configuration>
           <argLine>-javaagent:"${org.mockito:mockito-core:jar}"</argLine>
           <systemPropertyVariables>
